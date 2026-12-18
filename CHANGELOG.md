@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Limit EpixFrame messages to the parent window at the expected EpixNet
+  wrapper origin. Support shared gateway URLs, isolated loopback hosts and
+  the desktop proxy's separate content host.
+- Run the browser build tests against both distributions on pull requests
+  and verify that the committed bundles match their source.
+
 ## 1.1.1
 
 Clears the SonarCloud findings that xites vendoring 1.1.0 hit in their own

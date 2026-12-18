@@ -1,0 +1,81 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { load } = require('./harness.cjs');
+
+const loopback = 'http://epix-epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu.localhost:42222/';
+const nodeOrigin = 'http://127.0.0.1:42222';
+
+test('only the wrapper can complete a pending command or send events', async () => {
+  const h = load();
+  const frame = h.frame();
+  const info = frame.siteInfo();
+  const to = h.lastSent('siteInfo').id;
+  const other = {};
+  const response = { cmd: 'response', to, result: 'unexpected' };
+  h.deliver(response, nodeOrigin, other);
+  h.deliver(response, 'null');
+  h.deliver(response, 'http://127.0.0.1:8500');
+  assert.ok(frame.waiting_cb[to]);
+  h.respond('siteInfo', 'ready');
+  assert.equal(await info, 'ready');
+
+  const events = [];
+  frame.once('request', function (name) {
+    assert.equal(this, frame);
+    events.push(name);
+  });
+  h.deliver({ cmd: 'other-frame' }, nodeOrigin, other);
+  h.deliver({ cmd: 'other-origin' }, 'https://example.org');
+  h.deliver({ cmd: 'first' });
+  h.deliver({ cmd: 'second' });
+  assert.deepEqual(events, ['first']);
+});
+
+test('commands and raw replies target the exact wrapper origin', () => {
+  for (const [href, origin] of [
+    ['https://gateway.example/epix1talk/', 'https://gateway.example'],
+    ['https://talk.content.epix/', 'https://talk.epix'],
+    ['https://epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu.content.epix/',
+      'https://epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu'],
+    [loopback, nodeOrigin],
+    [loopback, 'http://localhost:42222'],
+    [loopback, 'http://[::1]:42222'],
+  ]) {
+    const h = load({ href, ancestorOrigins: [origin] });
+    h.frame();
+    h.deliver({ cmd: 'ping', id: 42 }, origin);
+    assert.deepEqual(h.sent.map(m => m.cmd), ['innerReady', 'wrapperGetState', 'response']);
+    assert.deepEqual(h.targets, [origin, origin, origin]);
+    assert.equal(h.lastSent('response').result, 'pong');
+  }
+});
+
+test('loopback without parent metadata pins the first valid wrapper reply', () => {
+  const h = load({ href: loopback });
+  const frame = h.frame();
+  const aliases = [nodeOrigin, 'http://localhost:42222', 'http://[::1]:42222'];
+  assert.deepEqual(h.targets, [...aliases, ...aliases]);
+  h.deliver({ cmd: 'ping', id: 1 }, 'http://localhost:1234');
+  assert.equal(h.lastSent('response'), undefined);
+  h.deliver({ cmd: 'ping', id: 2 }, aliases[1]);
+  h.deliver({ cmd: 'ping', id: 3 }, nodeOrigin);
+  assert.equal(h.lastSent('response').to, 2);
+  frame.response(4, 'ok');
+  assert.deepEqual(h.targets.slice(6), [aliases[1], aliases[1]]);
+});
+
+test('response errors preserve promise rejection and callback behavior', async () => {
+  const h = load();
+  const frame = h.frame();
+  h.deliver({ cmd: 'response', to: 'constructor' });
+  const failure = { error: 'offline' };
+  const pending = frame.siteInfo();
+  h.respond('siteInfo', failure);
+  await assert.rejects(pending, error => error === failure);
+  let reply;
+  frame.cmd('siteInfo', data => { reply = data; });
+  h.respond('siteInfo', failure);
+  assert.equal(reply, failure);
+});
