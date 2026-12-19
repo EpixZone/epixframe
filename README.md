@@ -345,7 +345,14 @@ npm test        # node --test against the built dist/ files
 ```
 
 Commit the rebuilt `dist/` files with every source change: xites vendor them
-directly.
+directly. Pull requests rebuild and compare the distributions, then run
+the tests against both the readable and minified builds. To test the
+minified build locally, run `EPIXFRAME_BUILD=epixframe.min.js npm test`.
+
+[SonarQube Cloud](https://sonarcloud.io/dashboard?id=EpixZone_epixframe)
+automatically analyzes changes to `src/` and `tests/` on pull requests
+and pushes to `main`. The generated distributions are checked by the
+build job. Consumers that vendor them may also analyze their own copies.
 
 ## License
 

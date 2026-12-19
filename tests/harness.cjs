@@ -21,6 +21,7 @@ function load(opts) {
   opts = opts || {};
   const href = new URL(opts.href || DEFAULT_HREF);
   const sent = [];
+  const targets = [];
   const fetchCalls = [];
   const xhrs = [];
   const warnings = [];
@@ -28,6 +29,7 @@ function load(opts) {
 
   const location = {
     href: href.href,
+    ancestorOrigins: opts.ancestorOrigins,
     host: href.host,
     hostname: href.hostname,
     port: href.port,
@@ -65,7 +67,7 @@ function load(opts) {
     pageYOffset: 0,
     scroll() {},
     parent: {
-      postMessage(message) { sent.push(structuredClone(message)); },
+      postMessage(message, origin) { sent.push(structuredClone(message)); targets.push(origin); },
     },
     addEventListener(type, fn) {
       (listeners[type] = listeners[type] || []).push(fn);
@@ -80,8 +82,8 @@ function load(opts) {
   const ctx = vm.createContext(win);
   vm.runInContext(UMD, ctx, { filename: 'dist/' + BUILD });
 
-  function deliver(data) {
-    (listeners.message || []).forEach(function (fn) { fn({ data: data }); });
+  function deliver(data, origin = href.origin, source = win.parent) {
+    (listeners.message || []).forEach(function (fn) { fn({ data, origin, source }); });
   }
 
   function lastSent(cmd) {
@@ -101,6 +103,7 @@ function load(opts) {
   return {
     ctx: ctx,
     sent: sent,
+    targets,
     fetchCalls: fetchCalls,
     xhrs: xhrs,
     warnings: warnings,
