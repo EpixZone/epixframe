@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Connect to the local wrapper from both legacy and 63-character hybrid
+  Xites, including new Dashboard projects and clones.
 - Limit EpixFrame messages to the parent window at the expected EpixNet
   wrapper origin. Support shared gateway URLs, isolated loopback hosts and
   the desktop proxy's separate content host.

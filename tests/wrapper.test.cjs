@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const { load } = require('./harness.cjs');
 
 const loopback = 'http://epix-epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu.localhost:42222/';
+const hybrid = 'epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m5n';
+const hybridLocal = `http://${hybrid}.localhost:42222/`;
 const nodeOrigin = 'http://127.0.0.1:42222';
 
 test('only the wrapper can complete a pending command or send events', async () => {
@@ -39,6 +41,11 @@ test('commands and raw replies target the exact wrapper origin', () => {
     ['https://talk.content.epix/', 'https://talk.epix'],
     ['https://epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu.content.epix/',
       'https://epix1talk58lw26c0cyrtuu8axptne2p6zf33s7xxwu'],
+    [`https://${hybrid}.content.epix/`, `https://${hybrid}.epix`],
+    [`https://${hybrid}.content.epix/`, `https://${hybrid}`],
+    [hybridLocal, nodeOrigin],
+    [hybridLocal, 'http://localhost:42222'],
+    [hybridLocal, 'http://[::1]:42222'],
     [loopback, nodeOrigin],
     [loopback, 'http://localhost:42222'],
     [loopback, 'http://[::1]:42222'],
@@ -52,19 +59,33 @@ test('commands and raw replies target the exact wrapper origin', () => {
   }
 });
 
-test('loopback without parent metadata pins the first valid wrapper reply', () => {
-  const h = load({ href: loopback });
-  const frame = h.frame();
-  const aliases = [nodeOrigin, 'http://localhost:42222', 'http://[::1]:42222'];
-  assert.deepEqual(h.targets, [...aliases, ...aliases]);
-  h.deliver({ cmd: 'ping', id: 1 }, 'http://localhost:1234');
-  assert.equal(h.lastSent('response'), undefined);
-  h.deliver({ cmd: 'ping', id: 2 }, aliases[1]);
-  h.deliver({ cmd: 'ping', id: 3 }, nodeOrigin);
-  assert.equal(h.lastSent('response').to, 2);
-  frame.response(4, 'ok');
-  assert.deepEqual(h.targets.slice(6), [aliases[1], aliases[1]]);
+test('other localhost subdomains cannot select a loopback wrapper', () => {
+  for (const label of [hybrid.slice(0, -1), hybrid + 'q', 'epix-' + hybrid,
+    hybrid.slice(0, -1) + 'b', 'sub.' + hybrid, hybrid + '.localhost.example']) {
+    const href = `http://${label}.localhost:42222/`;
+    const h = load({ href, ancestorOrigins: [nodeOrigin] });
+    h.frame();
+    h.deliver({ cmd: 'ping', id: 1 }, nodeOrigin);
+    assert.equal(h.lastSent('response'), undefined);
+    assert.deepEqual(h.targets, [new URL(href).origin, new URL(href).origin]);
+  }
 });
+
+for (const href of [loopback, hybridLocal]) {
+  test(`without metadata, ${new URL(href).hostname} pins the first wrapper reply`, () => {
+    const h = load({ href });
+    const frame = h.frame();
+    const aliases = [nodeOrigin, 'http://localhost:42222', 'http://[::1]:42222'];
+    assert.deepEqual(h.targets, [...aliases, ...aliases]);
+    h.deliver({ cmd: 'ping', id: 1 }, 'http://localhost:1234');
+    assert.equal(h.lastSent('response'), undefined);
+    h.deliver({ cmd: 'ping', id: 2 }, aliases[1]);
+    h.deliver({ cmd: 'ping', id: 3 }, nodeOrigin);
+    assert.equal(h.lastSent('response').to, 2);
+    frame.response(4, 'ok');
+    assert.deepEqual(h.targets.slice(6), [aliases[1], aliases[1]]);
+  });
+}
 
 test('response errors preserve promise rejection and callback behavior', async () => {
   const h = load();
