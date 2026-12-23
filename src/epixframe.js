@@ -328,7 +328,7 @@ class EpixFrame {
   _watchDbRead(args, cb) {
     const request = {};
     this._watchRequests.set(args, request);
-    this.cmd('dbQuery', args, cb);
+    void this.cmd('dbQuery', args, cb);
     return () => {
       if (request.id != null) delete this._waitingCb[request.id];
     };
@@ -717,6 +717,18 @@ class EpixFrame {
     }
   }
 
+  _onWrapperOpen() {
+    // The wrapper may suppress a brief close, so an open alone also
+    // invalidates outstanding reads. New watches in the hook start once.
+    this._socketClosed = false;
+    for (const watch of this._dbWatches) {
+      watch.reset();
+      watch.invalidate();
+    }
+    this.onOpenWebsocket();
+    this._emit('openWebsocket');
+  }
+
   _onMessage(e) {
     var data = e.data;
     if (!data || typeof data !== 'object' || !data.cmd) return;
@@ -730,15 +742,7 @@ class EpixFrame {
     } else if (cmd === 'ping') {
       this.response(data.id, 'pong');
     } else if (cmd === 'wrapperOpenedWebsocket') {
-      // The wrapper may suppress a brief close, so an open alone also
-      // invalidates outstanding reads. New watches in the hook start once.
-      this._socketClosed = false;
-      for (const watch of this._dbWatches) {
-        watch.reset();
-        watch.invalidate();
-      }
-      this.onOpenWebsocket();
-      this._emit('openWebsocket');
+      this._onWrapperOpen();
     } else if (cmd === 'wrapperClosedWebsocket') {
       this._socketClosed = true;
       for (const watch of this._dbWatches) watch.reset();

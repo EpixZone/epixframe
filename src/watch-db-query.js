@@ -83,22 +83,23 @@ export function watchDbQuery(frame, query, params, onRows, options = {}) {
     }
   }
 
+  function retryRead(run, attempt, error) {
+    if (attempt >= retries) return finish(run, error ?? new Error('Invalid dbQuery response'));
+    active = undefined;
+    forced ||= run.force;
+    try {
+      const delay = retryDelay(attempt + 1);
+      if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid retry delay');
+      schedule(attempt + 1, delay);
+    } catch (err) {
+      report(err);
+    }
+  }
+
   function received(run, attempt, rows) {
     if (active !== run) return;
     clearTimeout(run.timer);
-    if (!Array.isArray(rows)) {
-      if (attempt >= retries) return finish(run, rows ?? new Error('Invalid dbQuery response'));
-      active = undefined;
-      forced ||= run.force;
-      try {
-        const delay = retryDelay(attempt + 1);
-        if (!Number.isFinite(delay) || delay < 0) throw new RangeError('Invalid retry delay');
-        schedule(attempt + 1, delay);
-      } catch (error) {
-        report(error);
-      }
-      return;
-    }
+    if (!Array.isArray(rows)) return retryRead(run, attempt, rows);
     try {
       // Take the snapshot before the renderer annotates rows in place.
       const snapshot = distinct ? JSON.stringify(rows) : undefined;
