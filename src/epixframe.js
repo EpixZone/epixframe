@@ -1,3 +1,5 @@
+import { watchDbQuery } from './watch-db-query.js';
+
 /**
  * EpixFrame  - Unified communication library for EpixNet sites.
  *
@@ -25,6 +27,16 @@ function withKey(u, key) {
   return bare + sep + 'ajax_key=' + encodeURIComponent(key) + hash;
 }
 
+function writesDatabase({cmd, params}) {
+  if (cmd === 'fileWrite' || cmd === 'fileDelete') {
+    let path = params;
+    if (Array.isArray(params)) path = params[0];
+    else if (typeof params === 'object') path = params?.inner_path;
+    return typeof path === 'string' && path.endsWith('.json');
+  }
+  return ['fileWriteSign', 'siteSign', 'sitePublish', 'dbReload', 'dbRebuild', 'mergerSiteDelete'].includes(cmd);
+}
+
 class EpixFrame {
   _target = null;
   _nextId = 1;
@@ -33,6 +45,9 @@ class EpixFrame {
   _historyState = {};
   _connected = false;
   _ajaxKey = null;
+  _dbWatches = new Set();
+  _watchRequests = new WeakMap();
+  _socketClosed = false;
 
   constructor(url) {
     this.url = url || null;
@@ -300,6 +315,23 @@ class EpixFrame {
     var args = [query];
     if (params != null) args.push(params);
     return this.cmd('dbQuery', args);
+  }
+
+  /** Subscribe to local query results until the returned handle is unsubscribed. */
+  watchDbQuery(query, params, onRows, options) {
+    return watchDbQuery(this, query, params, onRows, options);
+  }
+
+  // Use the instance's cmd override, including any row filters it applies.
+  // Associate the request by its own argument array, never by guessing the
+  // next message ID. Dropping a watch can then release a lost callback.
+  _watchDbRead(args, cb) {
+    const request = {};
+    this._watchRequests.set(args, request);
+    void this.cmd('dbQuery', args, cb);
+    return () => {
+      if (request.id != null) delete this._waitingCb[request.id];
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -673,6 +705,9 @@ class EpixFrame {
     if (!Object.hasOwn(this._waitingCb, to)) return;
     const entry = this._waitingCb[to];
     delete this._waitingCb[to];
+    if (entry.writesDb && result === 'ok') {
+      for (const watch of this._dbWatches) watch.invalidate();
+    }
     if (entry.cb) {
       entry.cb(result);
     } else if (result?.error) {
@@ -680,6 +715,18 @@ class EpixFrame {
     } else {
       entry.resolve(result);
     }
+  }
+
+  _onWrapperOpen() {
+    // The wrapper may suppress a brief close, so an open alone also
+    // invalidates outstanding reads. New watches in the hook start once.
+    this._socketClosed = false;
+    for (const watch of this._dbWatches) {
+      watch.reset();
+      watch.invalidate();
+    }
+    this.onOpenWebsocket();
+    this._emit('openWebsocket');
   }
 
   _onMessage(e) {
@@ -695,13 +742,17 @@ class EpixFrame {
     } else if (cmd === 'ping') {
       this.response(data.id, 'pong');
     } else if (cmd === 'wrapperOpenedWebsocket') {
-      this.onOpenWebsocket();
-      this._emit('openWebsocket');
+      this._onWrapperOpen();
     } else if (cmd === 'wrapperClosedWebsocket') {
+      this._socketClosed = true;
+      for (const watch of this._dbWatches) watch.reset();
       this.onCloseWebsocket();
       this._emit('closeWebsocket');
     } else {
       this.onRequest(cmd, data);
+      if (cmd === 'setSiteInfo') {
+        for (const watch of this._dbWatches) watch.changed(data.params);
+      }
       this._emit('request', cmd, data);
     }
   }
@@ -714,10 +765,13 @@ class EpixFrame {
 
     this._postToWrapper(message);
 
-    if (cb) {
-      this._waitingCb[message.id] = { cb: cb };
-    } else if (resolve) {
-      this._waitingCb[message.id] = { resolve: resolve, reject: reject };
+    const request = this._watchRequests.get(message.params);
+    if (request && message.cmd === 'dbQuery') request.id = message.id;
+    if (cb || resolve) {
+      const entry = cb ? { cb } : { resolve, reject };
+      // The writer is excluded from its own file_done and file_deleted.
+      if (writesDatabase(message)) entry.writesDb = true;
+      this._waitingCb[message.id] = entry;
     }
   }
 

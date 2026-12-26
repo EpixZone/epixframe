@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `watchDbQuery` for subscriptions to local query results. It coalesces
+  changes, resumes on reconnect and tab return, and supports filtering,
+  retries, async row callbacks and explicit cleanup. Existing `dbQuery`
+  calls remain one-time reads.
+
 - Connect to the local wrapper from both legacy and 63-character hybrid
   Xites, including new Dashboard projects and clones.
 - Limit EpixFrame messages to the parent window at the expected EpixNet

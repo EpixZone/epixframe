@@ -159,6 +159,41 @@ export interface FeedItem {
   [key: string]: any;
 }
 
+/** The wrapper can send partial site info with a file or sync event. */
+export interface DbQueryChange {
+  address: string;
+  event: ['file_done', string] | ['updated' | 'site_done' | 'file_deleted', unknown?];
+  [key: string]: unknown;
+}
+
+export interface WatchDbQueryOptions {
+  /** Filter wrapper changes by address or path. */
+  matches?: (info: DbQueryChange) => boolean;
+  /** Skip identical row snapshots. Defaults to true. */
+  distinct?: boolean;
+  /** Minimum milliseconds between automatic reads. Defaults to 300. */
+  interval?: number;
+  /** Number of additional attempts after a failed query. Defaults to 2. */
+  retries?: number;
+  /** Delay in milliseconds. The first retry is number 1. */
+  retryDelay?: (attempt: number) => number;
+  /** Time limit in milliseconds for each read and asynchronous callback. Zero disables it. */
+  timeout?: number;
+  /** Called after retries are exhausted or a callback fails. */
+  onError?: (error: unknown) => void;
+}
+
+export interface DbQuerySubscription {
+  /** Request a fresh result even if the rows are identical. */
+  refresh(): void;
+  /** Stop this watch, cancel retries and ignore outstanding results. */
+  unsubscribe(): void;
+}
+
+export type DbQuerySource = string | (() => string);
+/** A returned Promise keeps the delivery active through dependent reads. */
+export type DbQueryListener<Row> = (rows: Row[], isCurrent: () => boolean) => unknown;
+
 export type EpixFrameEventMap = {
   openWebsocket: () => void;
   closeWebsocket: () => void;
@@ -313,6 +348,15 @@ export declare class EpixFrame {
   // ---------------------------------------------------------------------------
 
   dbQuery(query: string, params?: Record<string, any>): Promise<any[]>;
+
+  /** Read once and subscribe to changes while the view is open. */
+  watchDbQuery<Row = any>(
+    query: DbQuerySource, onRows: DbQueryListener<Row>, options?: WatchDbQueryOptions
+  ): DbQuerySubscription;
+  watchDbQuery<Row = any>(
+    query: DbQuerySource, params: Record<string, any> | any[] | null | undefined,
+    onRows: DbQueryListener<Row>, options?: WatchDbQueryOptions
+  ): DbQuerySubscription;
 
   // ---------------------------------------------------------------------------
   // Site management

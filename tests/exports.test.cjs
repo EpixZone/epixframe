@@ -26,6 +26,30 @@ test('ESM epixFrame is usable as the singleton object and as a getter', async ()
   assert.equal('_singleton' in mod, false);
 });
 
+test('ESM watches use the subclass bridge and stop on unsubscribe', async () => {
+  const { EpixFrame } = await import(ESM);
+  const reads = [];
+  class Reader extends EpixFrame {
+    cmd(command, args, callback) {
+      assert.equal(command, 'dbQuery');
+      assert.deepEqual(args, ['SELECT title FROM post']);
+      reads.push(callback);
+    }
+    onRequest() {}
+  }
+  const frame = new Reader();
+  const titles = [];
+  const watch = frame.watchDbQuery('SELECT title FROM post', rows => titles.push(rows[0].title), { interval: 0 });
+  const change = { data: { cmd: 'setSiteInfo', params: { event: ['file_done', 'data.json'] } } };
+  reads[0]([{ title: 'First' }]);
+  frame._onMessage(change);
+  reads[1]([{ title: 'Second' }]);
+  watch.unsubscribe();
+  frame._onMessage(change);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(titles, ['First', 'Second']);
+});
+
 test('UMD window.epixFrame is the same instance as the module singleton', () => {
   const h = load();
   const viaWindow = h.ctx.epixFrame;

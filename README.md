@@ -2,7 +2,7 @@
 
 Unified communication library for EpixNet sites. Provides the iframe-to-wrapper postMessage bridge, 60+ convenience methods for every EpixNet API command, and a minimal event system.
 
-**12 KB minified**, zero dependencies. Version 1.1.1 (see [CHANGELOG.md](CHANGELOG.md)).
+**16 KB minified**, zero dependencies. See [unreleased changes](CHANGELOG.md).
 
 ## Installation
 
@@ -182,6 +182,64 @@ message is posted.
 | Method | Description |
 |--------|-------------|
 | `dbQuery(query, params?)` | Execute SQL query on site's merged database. |
+| `watchDbQuery(query, params?, onRows, options?)` | Read the local database now and subscribe to changes. Returns a handle with `refresh()` and `unsubscribe()`. |
+
+#### Keep an open view up to date
+
+```js
+function openFeed(frame, list) {
+  const watch = frame.watchDbQuery(
+    'SELECT title FROM post ORDER BY date_added DESC LIMIT :count',
+    { count: 20 },
+    rows => {
+      const items = rows.map(row => {
+        const item = document.createElement('li');
+        item.textContent = row.title;
+        return item;
+      });
+      list.replaceChildren(...items);
+    },
+    { onError: error => console.warn('Could not update feed', error) }
+  );
+
+  // Call this cleanup function when leaving the feed or changing filters.
+  return () => watch.unsubscribe();
+}
+```
+
+Use the same frame instance that handles the page's wrapper messages. In a
+subclass, call `this.watchDbQuery(...)`. Pass a SQL string or a function returning
+one to recalculate time windows on each read. Keep user input in the bindings.
+A query without bindings can use `frame.watchDbQuery(sql, onRows)`.
+
+The wrapper already forwards changes for this Xite and its permitted merged
+sites. A JSON `file_done`, `file_deleted`, `site_done` or `updated` event asks
+the watch to re-run the ordinary local `dbQuery`. Successful JSON writes,
+deletes, signing, publishing, database reloads, rebuilds and merged-site
+removals by the same frame also trigger a read. The node can suppress the
+writer's own file event. A quiet page does no polling. This works with the
+existing node API and does not parse SQL to infer dependencies.
+
+One query runs at a time per watch. If more changes arrive during a read,
+the watch schedules one follow-up. It pauses new reads while the page is
+hidden or disconnected, catches up on return and delivers a fresh snapshot
+after the socket reopens. Calling `refresh()` requests a result even when the
+rows are unchanged. Calling `unsubscribe()` twice is safe.
+
+The callback receives `(rows, isCurrent)`. Return a Promise when another read
+must finish before the next result. After awaiting it, check `isCurrent()`
+before updating the page. It becomes false on a newer delivery, disconnect,
+timeout or unsubscribe. A failed read never substitutes an empty list.
+
+| Option | Default | Effect |
+|---|---|---|
+| `matches(info)` | All relevant events | Filter wrapper notifications, for example `info => info.address === selectedHub`. Local writes, manual reads and lifecycle checks bypass this filter. |
+| `distinct` | `true` | Skip identical ordered rows. Set to `false` if comments or vote counts can change independently of the primary rows. |
+| `interval` | `300` | Minimum milliseconds between automatic reads. |
+| `retries` | `2` | Extra attempts after a database error or query timeout. |
+| `retryDelay(attempt)` | `attempt => 500 * attempt` | Delay in milliseconds, starting with attempt 1. |
+| `timeout` | `60000` | Maximum milliseconds for a query and separately for an async callback. Use 0 to disable. |
+| `onError(error)` | Log to console | Handle a failed callback or exhausted retries. The subscription stays active. |
 
 ### Site management
 
