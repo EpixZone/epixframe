@@ -201,6 +201,18 @@ export type EpixFrameEventMap = {
   [event: string]: (...args: any[]) => void;
 };
 
+/** Return true only for references this Xite knows how to share. */
+export type AcceptLink = (reference: string) => boolean;
+
+export interface XiteLinks {
+  validAddress(address: string): boolean;
+  toEpix(href: string): string | null;
+  toLocal(reference: string, wrapperOrigin: string): string | null;
+  portableText(text: string, accepts: AcceptLink, start?: number, end?: number): string;
+  portablePaste(value: string, start: number, end: number, pasted: string, accepts: AcceptLink): string;
+  installPaste(root: Document | HTMLElement, accepts: AcceptLink, selector?: string): () => void;
+}
+
 /**
  * EpixFrame  - the core communication class for EpixNet sites.
  *
@@ -208,11 +220,17 @@ export type EpixFrameEventMap = {
  * (CoffeeScript `class MyApp extends EpixFrame`).
  */
 export declare class EpixFrame {
+  /** Opt-in helpers. Access does not create a frame or request content. */
+  static readonly links: Readonly<XiteLinks>;
+
   /** URL of the current page (if provided). */
   url: string | null;
 
   /** Whether the frame is connected to the wrapper. */
   readonly isEmbedded: boolean;
+
+  /** Resolve a portable reference through this frame's wrapper. */
+  localUrl(reference: string): string | null;
 
   // CoffeeScript backward-compat properties
   waiting_cb: Record<number, any>;

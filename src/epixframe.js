@@ -1,3 +1,4 @@
+import { xiteLinks } from './xite-links.js';
 import { watchDbQuery } from './watch-db-query.js';
 
 /**
@@ -38,6 +39,8 @@ function writesDatabase({cmd, params}) {
 }
 
 class EpixFrame {
+  static links = xiteLinks;
+
   _target = null;
   _nextId = 1;
   _waitingCb = {};
@@ -197,6 +200,11 @@ class EpixFrame {
   // ---------------------------------------------------------------------------
   // Wrapper convenience methods
   // ---------------------------------------------------------------------------
+
+  // An isolated content iframe uses a different host from its gateway.
+  localUrl(reference) {
+    return xiteLinks.toLocal(reference, this._wrapperOrigins?.[0]);
+  }
 
   serverInfo() { return this.cmd('serverInfo'); }
   siteInfo() { return this.cmd('siteInfo'); }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `EpixFrame.links` for address checks, portable links, local resolution
+  and opt-in paste conversion in text and rich editors.
+
 - Add `watchDbQuery` for subscriptions to local query results. It coalesces
   changes, resumes on reconnect and tab return, and supports filtering,
   retries, async row callbacks and explicit cleanup. Existing `dbQuery`

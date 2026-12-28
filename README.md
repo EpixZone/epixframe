@@ -2,7 +2,7 @@
 
 Unified communication library for EpixNet sites. Provides the iframe-to-wrapper postMessage bridge, 60+ convenience methods for every EpixNet API command, and a minimal event system.
 
-**16 KB minified**, zero dependencies. See [unreleased changes](CHANGELOG.md).
+**19 KB minified**, zero dependencies. See [unreleased changes](CHANGELOG.md).
 
 ## Installation
 
@@ -164,6 +164,42 @@ Events: `openWebsocket`, `closeWebsocket`, `request`.
 Fire-and-forget methods: the wrapper never answers these commands, so they
 register no callback and return a Promise that is already resolved once the
 message is posted.
+
+### Portable Xite links
+
+Use `EpixFrame.links` without creating a frame. Its helpers work offline.
+They do not install a global paste handler, fetch content or grant access.
+
+```js
+const links = EpixFrame.links;
+const shared = 'epix://' + galleryAddress + '/images/';
+const accepts = ref => ref.startsWith(shared) && /^[a-z0-9-]+[.]png$/.test(ref.slice(shared.length));
+const remove = links.installPaste(document, accepts, 'textarea.comment');
+
+// Normalize typed or restored text before signing the body.
+const body = links.portableText(editor.value, accepts);
+remove(); // Stop listening when the composer closes.
+```
+
+- `validAddress(address)` checks the canonical 43 or 63 character Xite address and checksum.
+- `toEpix(href)` converts an HTTP(S) loopback gateway, isolated localhost
+  or Epix proxy URL into `epix://address/path`. It returns `null` for
+  unsupported hosts, credentials, invalid addresses or unsafe paths.
+  Paths accept plain URL segments and simple query parameters. Use a
+  strict allowlist for shareable paths and parameters in your Xite.
+- On a connected frame, use `frame.localUrl(reference)` to get the reader's
+  URL even when the content iframe runs on an isolated hostname.
+- `toLocal(reference, wrapperOrigin)` builds the URL for the reader's
+  gateway or proxy. Supply the trusted wrapper origin, including its port.
+  Validate the reference and obtain any required permission before loading.
+- `portableText(text, accepts, start?, end?)` converts complete accepted
+  links in the specified range, skipping Markdown code samples. Offsets
+  refer to the original text. The end is exclusive.
+- `portablePaste(value, start, end, pasted, accepts)` returns just the
+  replacement string for editors that manage their own selections and undo.
+- `installPaste(editor, accepts)` handles plain text in a textarea or
+  contenteditable. Pass a third argument to delegate to matching editors
+  under a root. The returned function removes the listener.
 
 ### Files
 
