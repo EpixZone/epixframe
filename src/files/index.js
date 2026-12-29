@@ -29,6 +29,9 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
     installPaste(root, selector) {
       return links.installPaste(root, accepts, selector);
     },
+    openLocal(href, signal = new AbortController().signal) {
+      return openFile(links, getFrame(), href, signal, true);
+    },
     open(href, signal = new AbortController().signal) {
       return openFile(links, getFrame(), href, signal);
     }

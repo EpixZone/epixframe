@@ -93,3 +93,83 @@ test('pinned Xite files require the exact manifest entry, revision, length and b
   forged.info.sha512 = 'f'.repeat(64);
   await assert.rejects(forged.files.open(asset.replace(sha512, forged.info.sha512)), /incomplete/);
 });
+
+function localFixture(permissions = ['Cors:' + address]) {
+  const calls = [];
+  const frame = Object.create(EpixFrame.prototype);
+  const root = {address, files: {[path]: {size: data.length, sha512}}};
+  const storage = new Map([[path, data.toString('base64')]]);
+  frame.cmd = async (command, params) => {
+    calls.push([command, params]);
+    if (command === 'siteInfo') return {settings: {permissions}};
+    if (command === 'publicFileGetLocal') return storage.get(params.url);
+    if (command === 'dirList') return storage.get(params.inner_path);
+    assert.equal(command, 'fileGet');
+    assert.equal(params.required, false);
+    const name = params.inner_path.substring(('cors-' + address + '/').length);
+    return name === 'content.json' ? JSON.stringify(root) : storage.get(name);
+  };
+  return {calls, root, storage, files: create({frame, links: EpixFrame.links})};
+}
+
+test('local previews require the existing grant and recheck it on every open', async () => {
+  const permissions = ['Cors:' + address + 'extra'];
+  const {calls, files, storage} = localFixture(permissions);
+  await assert.rejects(files.openLocal(asset), /grant/);
+  assert.deepEqual(calls.map(([name]) => name), ['siteInfo']);
+  permissions.push('Cors:' + address);
+  const file = await files.openLocal(asset);
+  assert.deepEqual([...await file.read(0, 3)], [...data]);
+  assert.deepEqual(calls.map(([name]) => name), ['siteInfo', 'siteInfo', 'fileGet', 'fileGet']);
+  storage.set(path, 'AAAA');
+  await assert.rejects(files.openLocal(asset), /incomplete/);
+  storage.delete(path);
+  await assert.rejects(files.openLocal(asset), /arrived/);
+  permissions.length = 0;
+  await assert.rejects(files.openLocal(asset), /grant/);
+});
+
+test('local slot reads never fall back to a network-capable command', async () => {
+  const {calls, files, storage} = localFixture();
+  await assert.rejects(files.openLocal(slot), /unavailable/);
+  storage.set(slot, data.toString('base64'));
+  assert.equal((await files.openLocal(slot)).size, data.length);
+  assert.deepEqual(calls.map(([name]) => name),
+    ['siteInfo', 'publicFileGetLocal', 'siteInfo', 'publicFileGetLocal']);
+});
+
+test('local Lockr ranges require every chunk and still verify bytes after the presence check', async () => {
+  const {files, root, storage} = localFixture();
+  const id = 'a'.repeat(32);
+  const ref = 'epix://' + address + '/?file=' + id;
+  const dir = 'data/objects/' + id;
+  const key = 'cors-' + address + '/' + dir;
+  const size = 1024 * 1024;
+  const catalog = JSON.stringify({version: 1, files: [{id, size: size + 3, name: 'sample.mp3'}]});
+  storage.set('data/catalog.json', catalog);
+  root.files['data/catalog.json'] = {
+    size: catalog.length, sha512: createHash('sha512').update(catalog).digest('hex').slice(0, 64)
+  };
+  root.files_optional = {
+    [dir + '/0.bin']: {size, sha512},
+    [dir + '/1.bin']: {size: 3, sha512}
+  };
+  const entries = [{name: '0.bin', is_dir: false, size}];
+  storage.set(key, entries);
+  await assert.rejects(files.openLocal(ref), /not fully/);
+  entries.push({name: '1.bin', is_dir: false, size: 3});
+  storage.set(dir + '/1.bin', data.toString('base64'));
+  const file = await files.openLocal(ref);
+  assert.deepEqual([...await file.read(size, size + 3)], [...data]);
+  storage.set(dir + '/1.bin', 'AAAA');
+  await assert.rejects((await files.openLocal(ref)).read(size, size + 3), /incomplete/);
+});
+
+test('nearby cards share a pending grant check without caching a decision', async () => {
+  const permissions = ['Cors:' + address];
+  const {calls, files} = localFixture(permissions);
+  await Promise.all([files.openLocal(asset), files.openLocal(asset)]);
+  assert.equal(calls.filter(([cmd]) => cmd === 'siteInfo').length, 1);
+  permissions.length = 0;
+  await assert.rejects(files.openLocal(asset), /grant/);
+});

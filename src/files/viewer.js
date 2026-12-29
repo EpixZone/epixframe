@@ -3,7 +3,29 @@ import { showFile } from "./stream.js";
 // Every client owns its preview and abort controller. Creating one never
 // modifies the page or opens a connection to another Xite.
 export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddress) {
-  let current;
+  const pending = new WeakMap();
+  const active = new Set();
+  let visibility, manual, removals;
+
+  // A card may belong to a long feed or a hidden editor. Only visible cards
+  // can attempt a local preview, and an explicit click always takes priority.
+  function watch(view) {
+    if (typeof IntersectionObserver !== "function") return;
+    visibility ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const candidate = pending.get(entry.target);
+        if (!candidate || !entry.isIntersecting) continue;
+        unwatch(candidate);
+        if (entry.target.isConnected) open(candidate, true);
+      }
+    });
+    pending.set(view.panel, view);
+    visibility.observe(view.panel);
+  }
+
+  function unwatch(view) {
+    if (pending.delete(view.panel)) visibility.unobserve(view.panel);
+  }
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -59,6 +81,7 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddre
     const view = { panel, title, button, status, viewer, href, source: file.filename ? "Xite" : "Lockr", caption: title.textContent };
     reset(view);
     button.addEventListener("click", () => toggle(view));
+    if (!manualPictures) watch(view);
     return panel;
   }
 
@@ -70,39 +93,69 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddre
     view.status.textContent = "EpixNet may ask for permission to read this " + view.source + ". Only this file will be previewed.";
   }
 
-  function close() {
-    if (!current) return;
-    const { view, controller } = current;
-    current = null;
-    controller.abort();
+  function stop(view) {
+    if (!active.delete(view)) return;
+    if (manual === view) manual = null;
+    view.controller.abort();
     reset(view);
+    if (!active.size) {
+      removals.disconnect();
+      window.removeEventListener("pagehide", close);
+    }
   }
 
-  async function toggle(view) {
-    const wasOpen = current?.view === view;
-    close();
-    if (wasOpen || !view.panel.isConnected) return;
-    const controller = new AbortController();
-    current = { view, controller };
-    // A rerender can remove a card during a permission prompt or a read.
-    const observer = new MutationObserver(() => {
-      if (!view.panel.isConnected) close();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    controller.signal.addEventListener("abort", () => observer.disconnect(), {once: true});
-    window.addEventListener("pagehide", close, {once: true, signal: controller.signal});
+  function close() {
+    for (const view of active) stop(view);
+  }
+
+  function start(view) {
+    if (!active.size) {
+      removals ??= new MutationObserver(() => {
+        for (const entry of active) if (!entry.panel.isConnected) stop(entry);
+      });
+      removals.observe(document.body, { childList: true, subtree: true });
+      window.addEventListener("pagehide", close, {once: true});
+    }
+    active.add(view);
+    view.controller = new AbortController();
+    return view.controller.signal;
+  }
+
+  function toggle(view) {
+    unwatch(view);
+    const expanded = view.button.getAttribute("aria-expanded") === "true";
+    stop(view);
+    if (expanded || !view.panel.isConnected) return;
+    if (manual) stop(manual);
+    manual = view;
+    open(view, false);
+  }
+
+  function expand(view) {
     view.button.setAttribute("aria-expanded", "true");
     view.button.textContent = "Close preview";
-    view.status.textContent = "Checking access…";
+  }
+
+  async function open(view, localOnly) {
+    const signal = start(view);
+    if (!localOnly) {
+      expand(view);
+      view.status.textContent = "Checking access…";
+    }
     function fail(error) {
-      if (controller.signal.aborted) return;
-      close();
-      view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
-        ? error.message : "Could not load this file. Check your connection or open the source Xite.";
+      if (signal.aborted) return;
+      stop(view);
+      // Missing bytes, a revoked grant or a missing viewer leave the ordinary
+      // preview action in place. Only a user action may prompt or download.
+      if (!localOnly) {
+        view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
+          ? error.message : "Could not load this file. Check your connection or open the source Xite.";
+      }
     }
     try {
-      const file = await files.open(view.href, controller.signal);
-      controller.signal.throwIfAborted();
+      const file = localOnly ? await files.openLocal(view.href, signal) : await files.open(view.href, signal);
+      signal.throwIfAborted();
+      expand(view);
       view.title.textContent = file.name;
       view.status.textContent = "Opening preview…";
       await showFile(file, view.viewer, view.status, fail, pdfViewer, validAddress, getFrame());
@@ -146,7 +199,11 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddre
   }
 
   function closeIn(body) {
-    if (current && body.contains(current.view.panel)) close();
+    for (const panel of body.querySelectorAll?.(".lockr-card") || []) {
+      const view = pending.get(panel);
+      if (view) unwatch(view);
+    }
+    for (const view of active) if (body.contains(view.panel)) stop(view);
   }
   return { mount, close, closeIn };
 }

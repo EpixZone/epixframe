@@ -1,12 +1,14 @@
 // These references come from the embedding Xite, never from an author's post.
 // Check the installed copy first. Only a missing prerequisite can open the
 // wrapper's download prompt. Declining it leaves the original file untouched.
-async function installViewer(frame, provider, signal, status) {
+async function installViewer(frame, provider, reader, status) {
+  const {signal, localOnly} = reader;
   const href = name => "epix://" + provider.address + "/" + name + "?sha512=" + provider.pins[name];
   const script = href("pdf-viewer.js");
   try {
     await frame.loadSharedScript(script, signal);
-  } catch {
+  } catch (error) {
+    if (localOnly) throw error;
     signal.throwIfAborted();
     status.textContent = "Checking the PDF viewer…";
     await frame.ensurePrerequisite(provider.address, signal);
@@ -23,7 +25,7 @@ export async function openPdf(container, reader, status, fail, provider, frame) 
   if (!provider) throw new Error("Open the original file to view this PDF.");
   try {
     status.textContent = "Opening the PDF viewer…";
-    const load = await installViewer(frame, provider, reader.signal, status);
+    const load = await installViewer(frame, provider, reader, status);
     reader.signal.throwIfAborted();
     status.textContent = "";
     await globalThis.PdfViewer.open(container, reader, reader.signal, fail, load);

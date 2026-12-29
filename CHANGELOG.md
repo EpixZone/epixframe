@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reopen visible, locally available media using an existing grant. Add
+  `openLocal` and `publicFileGetLocal` for reads that never start a download.
 - Add opt-in startup checks and on-demand downloads for signed Xite
   prerequisites, with wrapper confirmation and progress updates.
 - Read pinned scripts and styles from the signed exports of installed Xites.

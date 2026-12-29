@@ -43,6 +43,8 @@ export interface FileClient {
   portableText(text: string, start?: number, end?: number): string;
   portablePaste(value: string, start: number, end: number, pasted: string): string;
   installPaste(root: Document | HTMLElement, selector?: string): () => void;
+  /** Use an existing grant and local files only. Missing files reject without a prompt. */
+  openLocal(href: string, signal?: AbortSignal): Promise<FileReader>;
   /** May prompt for permission to read the source Xite. */
   open(href: string, signal?: AbortSignal): Promise<FileReader>;
   mount(body: Element, options?: {manualPictures?: boolean}): void;

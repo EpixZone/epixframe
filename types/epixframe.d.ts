@@ -408,6 +408,8 @@ export declare class EpixFrame {
   loadSharedScript(url: string, signal?: AbortSignal): Promise<void>;
   /** Request permission to read another Xite. */
   corsPermission(address: string): Promise<'ok'>;
+  /** Read a signed slot only if it is already on the node. */
+  publicFileGetLocal(url: string): Promise<string>;
   /** Check a signed, digest-pinned slot and return base64 unless preparing only. */
   publicFileGet(url: string, options?: {prepare_only?: false}): Promise<string>;
   publicFileGet(url: string, options: {prepare_only: true}): Promise<true>;

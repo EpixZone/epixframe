@@ -225,11 +225,18 @@ stopPaste();
 
 Use `files.reference(address, 'gallery/photo.png', sha512)` with the
 64 lowercase hex characters from the signed file declaration. Unsupported
-references return `null`. A preview click checks read permission for the
-**source Xite** and opens the selected file. The grant covers the Xite.
-The optional `inlineImage` adapter can display approved public image slots
-directly. Use `files.mount(article, {manualPictures: true})` to wait for a
-click on those images too.
+references return `null`. Clicking **Preview file** can request read
+permission for the **source Xite**. The grant covers the Xite.
+
+Visible cards reopen automatically while the grant and the complete local
+file are available. PDFs also need the installed viewer. These checks
+never prompt or fetch missing files from peers. Audio and video wait for
+playback. Use `files.mount(article, {manualPictures: true})` for Data saver
+to keep all previews manual, including approved inline images.
+
+Use `await files.openLocal(href, signal)` for the same local checks in a
+custom renderer. Missing grants or files reject the call. Lockr readers
+check chunk presence up front and verify each range as it is read.
 
 - Signed root files can be up to 16 MiB. Public user files can be up to
   256 KiB. These previews buffer the file in memory.

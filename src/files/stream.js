@@ -51,12 +51,12 @@ async function answer(event, reader, player, token, fail) {
   if (event.data?.channel !== channel || event.origin !== location.origin ||
       event.source !== navigator.serviceWorker.controller || event.source?.scriptURL !== script.href) return;
   const port = event.ports[0];
-  if (!port) return;
+  if (!port || event.data.token !== token) return;
   let cancelled = false;
   const closed = () => cancelled || reader.signal.aborted;
   port.onmessage = () => { cancelled = true; };
   try {
-    if (event.data.token !== token || closed()) return port.postMessage(null);
+    if (closed()) return port.postMessage(null);
     const range = event.data.range;
     if (!range) return port.postMessage({ size: reader.size, type: reader.type });
     if (!range.first) await waitForPlayback(player, port, closed);
