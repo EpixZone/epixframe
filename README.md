@@ -234,16 +234,23 @@ never prompt or fetch missing files from peers. Audio and video wait for
 playback. Use `files.mount(article, {manualPictures: true})` for Data saver
 to keep all previews manual, including approved inline images.
 
-The icon identifies the file type. Choose **Show** for images, audio, video
-and PDFs. **Download** saves a ZIP through the browser. A Lockr link with
-only a file ID uses a generic icon until the signed catalog identifies the
-file. If it is a ZIP, choose **Download** to start the transfer. The viewer
-never saves an archive automatically.
+Choose **Show** for images, audio, video and PDFs. **Download** saves a ZIP
+through the browser. For a Lockr ID, a filename in the Markdown link title
+can suggest an icon before access is granted. The signed catalog determines
+the file type. Opening the page never saves an archive.
 
-Preview cards keep the caption above the file. Use **…** for the filename,
-source address and link. **×** closes the preview. For optional downloads,
-EpixNet asks before removing the local copy. Dismiss the prompt to keep it.
-Leaving the page keeps your downloads.
+Choose **…** then **Open source lockr** to open that file in the owner's
+Lockr. A personal Lockr is an independent clone of the template. Only the
+owner sees file management controls. For ordinary signed paths and user
+slots, **Open source Xite** opens the publishing Xite.
+
+**×** closes the preview. For optional downloads, EpixNet asks before
+removing the local copy. Dismiss the prompt to keep it. Leaving the page
+keeps your downloads.
+
+For example, `[Orbit image](epix://<address>/?file=<id> "orbit.png")`
+keeps **Orbit image** as the caption. The menu link uses the reader's
+local port, the publishing Lockr address and the original file ID.
 
 EpixFiles sends `fileRemoveLocal` only for an explicit close. It passes the
 signed paths and hashes for the previewed file or its Lockr chunks. EpixNet

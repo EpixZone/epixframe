@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open the shared file in its owner's Lockr from the card menu. Use a link's
+  filename title for the initial icon until the signed catalog is available.
+
 - Use file type icons and a centered Show button. Offer verified ZIPs as
   explicit browser downloads.
 
