@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep preview captions visible. Put source details in a menu and let users
+  remove the local download when they explicitly close a preview.
+
 - Add DeFlix playback controls and transfer details for audio and video.
 - Reopen visible, locally available media using an existing grant. Add
   `openLocal` and `publicFileGetLocal` for reads that never start a download.

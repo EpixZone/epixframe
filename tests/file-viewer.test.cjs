@@ -69,6 +69,7 @@ test('non-profile signed slots use the node API with the complete revision after
   const reader = await files.open(slot, controller.signal);
   assert.deepEqual(calls, [['corsPermission', [address]], ['publicFileGet', {url: slot}]]);
   assert.equal(reader.type, 'image/png');
+  assert.deepEqual(reader.downloads, [{path: 'data/users/abc.epix/cover.png', sha512}]);
   assert.deepEqual([...await reader.read(1, 3)], [14, 25]);
   await assert.rejects(reader.read(0, 4), /range/);
   controller.abort();
@@ -79,6 +80,7 @@ test('pinned Xite files require the exact manifest entry, revision, length and b
   const {files, calls} = fixture();
   const reader = await files.open(asset);
   assert.equal(reader.name, 'cover.png');
+  assert.deepEqual(reader.downloads, [{path, sha512}]);
   assert.deepEqual([...await reader.read(0, 3)], [...data]);
   const prefix = 'cors-' + address + '/';
   assert.deepEqual(calls.slice(1).map(([, p]) => p.inner_path), [prefix + 'content.json', prefix + path, prefix + path]);
@@ -119,6 +121,7 @@ test('local previews require the existing grant and recheck it on every open', a
   assert.deepEqual(calls.map(([name]) => name), ['siteInfo']);
   permissions.push('Cors:' + address);
   const file = await files.openLocal(asset);
+  assert.deepEqual(file.downloads, [], 'required files are never submitted for removal');
   assert.deepEqual([...await file.read(0, 3)], [...data]);
   assert.deepEqual(calls.map(([name]) => name), ['siteInfo', 'siteInfo', 'fileGet', 'fileGet']);
   storage.set(path, 'AAAA');
@@ -160,6 +163,10 @@ test('local Lockr ranges require every chunk and still verify bytes after the pr
   entries.push({name: '1.bin', is_dir: false, size: 3});
   storage.set(dir + '/1.bin', data.toString('base64'));
   const file = await files.openLocal(ref);
+  assert.deepEqual(file.downloads, [
+    {path: dir + '/0.bin', sha512},
+    {path: dir + '/1.bin', sha512}
+  ]);
   assert.deepEqual([...await file.read(size, size + 3)], [...data]);
   storage.set(dir + '/1.bin', 'AAAA');
   await assert.rejects((await files.openLocal(ref)).read(size, size + 3), /incomplete/);

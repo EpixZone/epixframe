@@ -149,7 +149,13 @@ async function reader(details, declarations, request, signal, localOnly, onMedia
     pending = result.catch(() => {});
     return result;
   }
-  return { ...details, read, signal };
+  // Bind a close request to the catalog revision that supplied these
+  // chunks. The node skips chunks which are not present locally.
+  const downloads = Array.from({length: Math.ceil(size / MiB)}, (_, i) => {
+    const path = prefix + i + ".bin";
+    return {path, sha512: declaration(declarations?.[path], MiB).sha512};
+  });
+  return { ...details, read, signal, downloads };
 }
 // Only ordinary, relative paths in the signed root are eligible. User
 // directories must go through publicFileGet and its separate slot policy.
@@ -186,13 +192,13 @@ async function openSlot(link, href, frame, signal, localOnly, onMedia, request) 
   check(bytes.length > 0 && bytes.length <= maximum, "Invalid signed file size.");
   const path = "data/users/" + link.directory + "/" + link.filename;
   const transfer = monitor(onMedia, mediaType({name: link.filename}), {size: bytes.length, path, request, signal});
-  return buffered(link.filename, bytes, signal, transfer);
+  return buffered(link.filename, bytes, signal, transfer, [{path, sha512: link.sha512}]);
 }
 
-function buffered(name, bytes, signal, transfer) {
+function buffered(name, bytes, signal, transfer, downloads) {
   transfer?.verified(0);
   return {
-    name, type: mediaType({name}), size: bytes.length, signal,
+    name, type: mediaType({name}), size: bytes.length, signal, downloads,
     async read(start, end) {
       signal.throwIfAborted();
       check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
@@ -255,7 +261,8 @@ async function openManifest(link, request, signal, localOnly, onMedia) {
     transfer?.begin(0);
     const bytes = await verified(request, link.path, info, true, localOnly);
     signal.throwIfAborted();
-    return buffered(link.filename, bytes, signal, transfer);
+    const downloads = root.files?.[link.path] ? [] : [{path: link.path, sha512: info.sha512}];
+    return buffered(link.filename, bytes, signal, transfer, downloads);
   }
   const info = declaration(root.files?.[catalogPath], 8 * MiB);
   const catalog = await verified(request, catalogPath, info, false, localOnly);

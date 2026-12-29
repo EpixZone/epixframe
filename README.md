@@ -234,6 +234,16 @@ never prompt or fetch missing files from peers. Audio and video wait for
 playback. Use `files.mount(article, {manualPictures: true})` for Data saver
 to keep all previews manual, including approved inline images.
 
+Preview cards keep the caption above the file. Use **…** for the filename,
+source address and link. **×** closes the preview. For optional downloads,
+EpixNet asks before removing the local copy. Dismiss the prompt to keep it.
+Leaving the page keeps your downloads.
+
+EpixFiles sends `fileRemoveLocal` only for an explicit close. It passes the
+signed paths and hashes for the previewed file or its Lockr chunks. EpixNet
+protects pinned downloads, required files, local edits and your own uploads.
+An older node can still close the preview without removing the file.
+
 Select the signal bars on an audio or video player to see the chunk map,
 playback buffer, transfer rates, request counts and peer activity.
 **Copy stats** leaves out file paths, peer addresses and raw errors. For a
