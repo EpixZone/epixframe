@@ -234,8 +234,8 @@ never prompt or fetch missing files from peers. Audio and video wait for
 playback. Use `files.mount(article, {manualPictures: true})` for Data saver
 to keep all previews manual, including approved inline images.
 
-Audio and video cards show a chunk map below the timeline. **Transfer**
-shows the playback buffer, transfer rates, request counts and peer activity.
+Select the signal bars on an audio or video player to see the chunk map,
+playback buffer, transfer rates, request counts and peer activity.
 **Copy stats** leaves out file paths, peer addresses and raw errors. For a
 Lockr file the map tracks all its objects, with node statistics for the
 active object. For a signed asset it uses the node's own chunk map.

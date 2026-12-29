@@ -212,6 +212,8 @@ export function addControls(shell, player, signal) {
   let badge;
   function fallback() {
     controller.abort();
+    const pill = controls.querySelector(".ep-transfer-toggle");
+    if (pill) controls.after(pill);
     controls.remove();
     badge?.remove();
     player.controls = true;
