@@ -240,13 +240,6 @@ playback buffer, transfer rates, request counts and peer activity.
 Lockr file the map tracks all its objects, with node statistics for the
 active object. For a signed asset it uses the node's own chunk map.
 
-On nodes with [file sharing controls](https://github.com/EpixZone/EpixNet/pull/913),
-downloaded files are shared by default while the source Xite is serving.
-**Don’t share** and **Share** ask for confirmation in EpixNet. Preferences
-apply to identical content across Xites on this node. They leave local
-playback, read grants and other peers' copies alone. Opening a card never
-changes a sharing preference or requests additional files for seeding.
-
 Use `await files.openLocal(href, signal)` for the same local checks in a
 custom renderer. Missing grants or files reject the call. Lockr readers
 check chunk presence up front and verify each range as it is read.

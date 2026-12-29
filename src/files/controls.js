@@ -3,8 +3,6 @@
 // for the arrowhead, including its stroke and rounded ends.
 const ten = "M8 12L9.75 10.75V16.75 M12.5 12.5a1.75 1.75 0 0 1 3.5 0V15a1.75 1.75 0 0 1-3.5 0Z";
 const icons = {
-  play: "M7 4 20 12 7 20Z",
-  pause: "M6 5H10V19H6ZM14 5H18V19H14Z",
   back: "M13.5 1.5L10 4.5 13.5 7.5 M10 4.5H12A9 9 0 1 1 4.21 9 " + ten,
   forward: "M10.5 1.5L14 4.5 10.5 7.5 M14 4.5H12A9 9 0 1 0 19.79 9 " + ten,
   sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q26 12 19 19",
@@ -20,21 +18,48 @@ function part(tag, name, ...children) {
   return node;
 }
 
+const svgNamespace = "http://www.w3.org/2000/svg";
+
+function shape(d, fill) {
+  const path = document.createElementNS(svgNamespace, "path");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", fill);
+  return path;
+}
+
+// Epix's four facets frame a high-contrast transport symbol. Keep them
+// inside the control so playback never needs an external image request.
+function playbackMark(svg, playing) {
+  svg.setAttribute("viewBox", "0 0 72 72");
+  svg.classList.add("ep-mark");
+  const symbol = playing
+    ? "M25 25Q25 23 27 23H31Q33 23 33 25V47Q33 49 31 49H27Q25 49 25 47ZM39 25Q39 23 41 23H45Q47 23 47 25V47Q47 49 45 49H41Q39 49 39 47Z"
+    : "M26 24Q26 20.5 29.5 22.5L50 34Q53.5 36 50 38L29.5 49.5Q26 51.5 26 48Z";
+  svg.append(
+    shape("M16.5 16.5H55.5V55.5H16.5Z", "#060c16"),
+    shape("M17 17L31 3Q36 -2 41 3L55 17Z", "#726bef"),
+    shape("M55 17L69 31Q74 36 69 41L55 55Z", "#a463ed"),
+    shape("M55 55L41 69Q36 74 31 69L17 55Z", "#69e9f5"),
+    shape("M17 55L3 41Q-2 36 3 31L17 17Z", "#31bdc6"),
+    shape(symbol, "#fff")
+  );
+}
+
 function setIcon(button, name, label) {
   if (button.title === label) return;
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
+  const svg = document.createElementNS(svgNamespace, "svg");
   svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", icons[name]);
-  const solid = name === "play" || name === "pause";
-  path.setAttribute("fill", solid ? "currentColor" : "none");
-  path.setAttribute("stroke", solid ? "none" : "currentColor");
-  path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
-  path.setAttribute("stroke-linecap", "round");
-  path.setAttribute("stroke-linejoin", "round");
-  svg.append(path);
+  if (name === "play" || name === "pause") {
+    playbackMark(svg, name === "pause");
+  } else {
+    svg.setAttribute("viewBox", "0 0 24 24");
+    const path = shape(icons[name], "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+  }
   button.title = label;
   button.setAttribute("aria-label", label);
   button.replaceChildren(svg);

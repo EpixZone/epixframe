@@ -1,4 +1,3 @@
-import { addSharing } from "./sharing.js";
 import { trimLinkPunctuation } from "../link-token.js";
 import { openFile } from "./reader.js";
 import { mountPlayback } from "./playback.js";
@@ -166,7 +165,6 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
       signal.throwIfAborted();
       expand(view);
       view.title.textContent = file.name;
-      void addSharing(view.panel, getFrame(), files.parse(view.href), file);
       view.status.textContent = "Opening preview…";
       await showFile(file, view.viewer, view.status, fail, {
         pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player
