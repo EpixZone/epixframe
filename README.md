@@ -225,7 +225,7 @@ stopPaste();
 
 Use `files.reference(address, 'gallery/photo.png', sha512)` with the
 64 lowercase hex characters from the signed file declaration. Unsupported
-references return `null`. Clicking **Preview file** can request read
+references return `null`. Clicking **Show** can request read
 permission for the **source Xite**. The grant covers the Xite.
 
 Visible cards reopen automatically while the grant and the complete local
@@ -233,6 +233,12 @@ file are available. PDFs also need the installed viewer. These checks
 never prompt or fetch missing files from peers. Audio and video wait for
 playback. Use `files.mount(article, {manualPictures: true})` for Data saver
 to keep all previews manual, including approved inline images.
+
+The icon identifies the file type. Choose **Show** for images, audio, video
+and PDFs. **Download** saves a ZIP through the browser. A Lockr link with
+only a file ID uses a generic icon until the signed catalog identifies the
+file. If it is a ZIP, choose **Download** to start the transfer. The viewer
+never saves an archive automatically.
 
 Preview cards keep the caption above the file. Use **…** for the filename,
 source address and link. **×** closes the preview. For optional downloads,

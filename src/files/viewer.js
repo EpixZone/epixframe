@@ -1,5 +1,7 @@
 import { trimLinkPunctuation } from "../link-token.js";
-import { openFile } from "./reader.js";
+import { fileKind, openFile } from "./reader.js";
+import { fileIcon } from "./file-icons.js";
+import { saveArchive } from "./download.js";
 import { mountPlayback } from "./playback.js";
 import { showFile } from "./stream.js";
 
@@ -59,19 +61,32 @@ function sourceDetails(file, href, frame) {
   return {options, name, hide: () => show(false)};
 }
 
+function describe(view, file) {
+  view.kind = fileKind(file);
+  view.type.replaceChildren(fileIcon(view.kind));
+  const name = file.name || file.filename;
+  if (name) {
+    if (!view.custom) view.title.textContent = name;
+    view.source.name.textContent = name;
+  }
+}
+
 function reset(view) {
   view.viewer.replaceChildren();
   view.source.hide();
   view.downloads = null;
   view.button.setAttribute("aria-expanded", "false");
-  view.button.setAttribute("aria-label", "Preview file");
-  view.button.title = "Preview file";
-  view.button.textContent = "Preview";
+  const archive = view.kind === "archive";
+  const label = archive ? "Download" : "Show";
+  view.button.setAttribute("aria-label", label);
+  view.button.title = label;
+  view.button.replaceChildren(fileIcon(archive ? "download" : "show"), label);
   view.status.textContent = "";
 }
 
 function expand(view) {
-  const action = view.downloads?.length ? "Close preview and remove local download" : "Close preview";
+  let action = view.kind === "archive" ? "Cancel download" : "Close preview";
+  if (view.downloads?.length) action = "Close preview and remove local download";
   view.button.setAttribute("aria-expanded", "true");
   view.button.setAttribute("aria-label", action);
   view.button.title = action;
@@ -155,16 +170,20 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     const source = sourceDetails(file, href, getFrame());
     const header = element("span", "lockr-header");
     const actions = element("span", "lockr-actions");
-    const button = control("button button-small lockr-toggle", "Preview file");
+    const type = element("span", "lockr-type");
+    const heading = element("span", "lockr-heading");
+    heading.append(type, title);
+    const button = control("button button-small lockr-toggle", "Show");
     actions.append(source.options, button);
-    header.append(title, actions);
+    header.append(heading, actions);
     const status = element("output", "lockr-status");
     const viewer = element("span", "lockr-viewer");
     panel.append(header, status, viewer);
-    const view = {panel, title, button, status, viewer, href, source, custom, address: file.address};
+    const view = {panel, type, title, button, status, viewer, href, source, custom, address: file.address};
+    describe(view, file);
     reset(view);
     button.addEventListener("click", () => toggle(view));
-    if (!manualPictures) watch(view);
+    if (!manualPictures && view.kind !== "archive") watch(view);
     return panel;
   }
 
@@ -216,6 +235,7 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
 
   async function open(view, localOnly) {
     const signal = start(view);
+    const downloading = !localOnly && view.kind === "archive";
     if (!localOnly) {
       expand(view);
       view.status.textContent = "Checking access…";
@@ -236,12 +256,21 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
         expand(view);
         view.status.textContent = "";
         player = mountPlayback(view.viewer, type, transfer);
+      }, details => {
+        // Opaque Lockr links reveal their type only after catalog verification.
+        // An explicit Download is required even when all bytes are cached.
+        describe(view, details);
+        return downloading === (view.kind === "archive");
       });
       signal.throwIfAborted();
+      if (!file) return stop(view);
+      if (fileKind(file) === "archive") {
+        if (downloading) await saveArchive(file, view.status);
+        if (!signal.aborted) stop(view);
+        return;
+      }
       view.downloads = file.downloads;
       expand(view);
-      if (!view.custom) view.title.textContent = file.name;
-      view.source.name.textContent = file.name;
       view.status.textContent = "Opening preview…";
       await showFile(file, view.viewer, view.status, fail, {
         pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player

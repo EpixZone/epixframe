@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use file type icons and a centered Show button. Offer verified ZIPs as
+  explicit browser downloads.
+
 - Keep preview captions visible. Put source details in a menu and let users
   remove the local download when they explicitly close a preview.
 

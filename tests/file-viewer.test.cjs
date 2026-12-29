@@ -13,6 +13,8 @@ const make = path => 'epix://' + address + '/' + path + '?sha512=' + sha512;
 const slot = make('data/users/abc.epix/cover.png');
 const path = 'gallery/travel/cover.png';
 const asset = make(path);
+const zipPath = 'gallery/travel/photos.ZIP';
+const zip = make(zipPath);
 
 // An independent client with no DOM, profile helper, global Page or wallet.
 function fixture(grant = 'ok') {
@@ -36,13 +38,13 @@ test('a third-party Xite converts pinned files without a profile helper or netwo
   const {files, calls} = fixture();
   assert.equal(files.reference(address, path, sha512), asset);
   assert.equal(files.reference(address, '../cover.png', sha512), null);
-  for (const ref of [slot, asset, make('sample.mp3'), make('clips/file.webm'), make('report.pdf'),
+  for (const ref of [slot, asset, zip, make('data/users/abc.epix/photos.zip'), make('sample.mp3'), make('clips/file.webm'), make('report.pdf'),
     'epix://' + address + '/?file=' + 'b'.repeat(32)]) {
     assert.equal(files.portableText(ref.replace('epix://', 'http://localhost:8192/')), ref);
     assert.equal(files.accepts(ref), true);
     assert.equal(files.isPicture(ref), false);
   }
-  for (const ref of ['a.svg', 'a.html', '.hidden/a.jpg', 'a/../b.jpg', 'a/%2fb.jpg', 'a//b.mp3',
+  for (const ref of ['a.svg', 'a.html', 'a.zip.html', 'a.zip.exe', '.hidden/a.jpg', 'a/../b.jpg', 'a/%2fb.jpg', 'a//b.mp3',
     'data/users/alice.epix/nested/file.pdf', 'data/users/guest/image.png']) {
     assert.equal(files.accepts(make(ref)), false);
   }
@@ -50,7 +52,7 @@ test('a third-party Xite converts pinned files without a profile helper or netwo
 });
 
 test('no manifest or file is read after a denial or cancellation', async () => {
-  for (const url of [slot, asset]) {
+  for (const url of [slot, asset, zip]) {
     const denied = fixture('denied');
     await assert.rejects(denied.files.open(url), /not granted/);
     assert.deepEqual(denied.calls, [['corsPermission', [address]]]);
@@ -96,6 +98,18 @@ test('pinned Xite files require the exact manifest entry, revision, length and b
   await assert.rejects(forged.files.open(asset.replace(sha512, forged.info.sha512)), /incomplete/);
 });
 
+test('ZIP downloads require the signed revision and retain the exact optional path', async () => {
+  const {files, info, root} = fixture();
+  root.files_optional[zipPath] = info;
+  const file = await files.open(zip);
+  assert.equal(file.type, 'application/zip');
+  assert.deepEqual(file.downloads, [{path: zipPath, sha512}]);
+  assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  await assert.rejects(files.open(zip.replace(sha512, 'a'.repeat(64))), /revision/);
+  info.size = 16 * 1024 * 1024 + 1;
+  await assert.rejects(files.open(zip), /invalid/);
+});
+
 function localFixture(permissions = ['Cors:' + address]) {
   const calls = [];
   const frame = Object.create(EpixFrame.prototype);
@@ -130,6 +144,13 @@ test('local previews require the existing grant and recheck it on every open', a
   await assert.rejects(files.openLocal(asset), /arrived/);
   permissions.length = 0;
   await assert.rejects(files.openLocal(asset), /grant/);
+});
+
+test('a missing local ZIP never triggers a download or a new grant', async () => {
+  const {calls, root, files} = localFixture();
+  root.files_optional = {[zipPath]: {size: data.length, sha512}};
+  await assert.rejects(files.openLocal(zip), /not arrived/);
+  assert.deepEqual(calls.map(([cmd]) => cmd), ['siteInfo', 'fileGet', 'fileGet']);
 });
 
 test('local slot reads never fall back to a network-capable command', async () => {
@@ -170,6 +191,38 @@ test('local Lockr ranges require every chunk and still verify bytes after the pr
   assert.deepEqual([...await file.read(size, size + 3)], [...data]);
   storage.set(dir + '/1.bin', 'AAAA');
   await assert.rejects((await files.openLocal(ref)).read(size, size + 3), /incomplete/);
+});
+
+test('public Lockr ZIPs use the verified catalog and read bytes only on demand', async () => {
+  const {files, calls, root, storage} = localFixture();
+  const id = 'c'.repeat(32);
+  const ref = 'epix://' + address + '/?file=' + id;
+  const dir = 'data/objects/' + id;
+  const chunk = dir + '/0.bin';
+  const size = data.length;
+  storage.set('cors-' + address + '/' + dir, [{name: '0.bin', size, is_dir: false}]);
+  storage.set(chunk, data.toString('base64'));
+  root.files_optional = {[chunk]: {size, sha512}};
+  function catalog(entry) {
+    const text = JSON.stringify({version: 1, files: [{id, size, name: 'photos.zip', ...entry}]});
+    storage.set('data/catalog.json', text);
+    root.files['data/catalog.json'] = {
+      size: text.length, sha512: createHash('sha512').update(text).digest('hex').slice(0, 64)
+    };
+  }
+  for (const type of ['application/octet-stream', 'application/zip', 'application/x-zip-compressed']) {
+    catalog({type});
+    calls.length = 0;
+    const file = await files.openLocal(ref);
+    assert.equal(file.type, 'application/zip');
+    assert.deepEqual(calls.map(([cmd]) => cmd), ['siteInfo', 'fileGet', 'fileGet', 'dirList']);
+    assert.deepEqual([...await file.read(0, size)], [...data]);
+    assert.equal(calls.at(-1)[1].inner_path, 'cors-' + address + '/' + chunk);
+  }
+  catalog({type: 'image/png'});
+  await assert.rejects(files.openLocal(ref), /No inline preview/);
+  catalog({sealed: true});
+  await assert.rejects(files.openLocal(ref), /encrypted/);
 });
 
 test('nearby cards share a pending grant check without caching a decision', async () => {

@@ -5,20 +5,35 @@ import { localObjects, MediaTransfer } from "./transfer.js";
 const MiB = 1024 * 1024;
 const catalogPath = "data/catalog.json";
 const fileId = /^[a-f0-9]{32}$/;
+const zipType = "application/zip";
 const extensions = new Map(Object.entries({
   webm: "video/webm", mp4: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
   webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", avif: "image/avif",
   mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
-  wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf"
+  wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf",
+  zip: zipType
 }));
 const mediaTypes = new Set(extensions.values());
 const aliases = new Map([["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
-  ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"]]);
+  ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"],
+  ["application/x-zip-compressed", zipType]]);
 
-function mediaType({ type, name }) {
-  if (mediaTypes.has(type)) return type;
-  if (type && type !== "application/octet-stream") return aliases.get(type);
-  return extensions.get(/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase());
+function mediaType({ type, filename, name = filename }) {
+  const fallback = extensions.get(/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase());
+  if (!type || type === "application/octet-stream") return fallback;
+  const declared = mediaTypes.has(type) ? type : aliases.get(type);
+  // A conflicting catalog type must never send a ZIP into an inline viewer.
+  if (fallback === zipType && declared !== zipType) return;
+  return declared;
+}
+
+// A Lockr id alone does not disclose its type. Only the verified catalog
+// may upgrade the generic action to a media preview or an archive download.
+export function fileKind(file) {
+  const type = mediaType(file);
+  if (type === zipType) return "archive";
+  if (type === "application/pdf") return "pdf";
+  return type?.split("/")[0] ?? "file";
 }
 
 function check(ok, message = "The signed file information is invalid.") {
@@ -221,7 +236,7 @@ function currentInfo(frame) {
   return pendingInfo.get(frame);
 }
 
-export async function openFile(links, frame, href, signal, localOnly, onMedia) {
+export async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
   const link = parseFile(links, href);
   check(link, "Invalid shared file link.");
   signal.throwIfAborted();
@@ -243,11 +258,11 @@ export async function openFile(links, frame, href, signal, localOnly, onMedia) {
   }
   const file = link.directory
     ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
-    : await openManifest(link, request, signal, localOnly, onMedia);
-  return { ...file, localOnly };
+    : await openManifest(link, request, signal, localOnly, onMedia, onDetails);
+  return file && { ...file, localOnly };
 }
 
-async function openManifest(link, request, signal, localOnly, onMedia) {
+async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
   const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
   check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
   const root = JSON.parse(raw);
@@ -266,5 +281,9 @@ async function openManifest(link, request, signal, localOnly, onMedia) {
   }
   const info = declaration(root.files?.[catalogPath], 8 * MiB);
   const catalog = await verified(request, catalogPath, info, false, localOnly);
-  return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly, onMedia);
+  signal.throwIfAborted();
+  const details = selected(catalog, link.id);
+  // A card can switch to Download without even looking up local chunks.
+  if (onDetails?.(details) === false) return null;
+  return reader(details, root.files_optional, request, signal, localOnly, onMedia);
 }
