@@ -1,3 +1,10 @@
+// Walk back once, even for long runs of punctuation after a URL.
+function trimLinkPunctuation(token) {
+  let end = token.length;
+  while (end && /[.,!;:?)\]}"'”]/.test(token[end - 1])) end--;
+  return token.slice(0, end);
+}
+
 // Pure link helpers. Parsing a link never connects to a wrapper or requests a file.
 function validAddress(value) {
   if (typeof value !== 'string') return false;
@@ -30,7 +37,7 @@ function polymod(words) {
 // Exclude wrapper capabilities even if the caller accepts the destination.
 function splitRef(ref) {
   if (typeof ref !== 'string' || ref.length > 2048) return null;
-  const parts = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/[a-zA-Z0-9_.~\/-]*(?:\?[a-zA-Z0-9_.~=&-]+)?)$/.exec(ref);
+  const parts = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/[a-zA-Z0-9_.~/-]*(?:\?[a-zA-Z0-9_.~=&-]+)?)$/.exec(ref);
   if (!parts || !validAddress(parts[1])) return null;
   if (/\/{2}|\/\.\.?(?:[/?]|$)|[?&](?:ajax_key|wrapper_nonce|access_token|auth|token|session)=/i.test(parts[2])) return null;
   return { address: parts[1], path: parts[2] };
@@ -118,7 +125,7 @@ function convertLine(line, accepts, start, end) {
       return token;
     }
     if (code || index < start || token.length > 2048) return token;
-    const href = token.replace(/[.,!;:?)\]}”]+$/, "");
+    const href = trimLinkPunctuation(token);
     if (index + href.length > end) return token;
     const ref = toEpix(href);
     return ref && accepts(ref) ? ref + token.slice(href.length) : token;
@@ -240,7 +247,7 @@ async function sharedAsset(frame, url) {
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(limit / 3) * 4) {
     throw new Error('Shared asset unavailable');
   }
-  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(data), c => c.codePointAt(0));
   if (bytes.length > limit) throw new Error('Shared asset exceeds 2 MiB');
   if (globalThis.crypto?.subtle) {
     const hash = await crypto.subtle.digest('SHA-512', bytes);

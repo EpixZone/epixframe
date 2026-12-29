@@ -62,7 +62,7 @@ export async function sharedAsset(frame, url) {
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(limit / 3) * 4) {
     throw new Error('Shared asset unavailable');
   }
-  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(data), c => c.codePointAt(0));
   if (bytes.length > limit) throw new Error('Shared asset exceeds 2 MiB');
   if (globalThis.crypto?.subtle) {
     const hash = await crypto.subtle.digest('SHA-512', bytes);
