@@ -33,7 +33,7 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
       return openFile(links, getFrame(), href, signal, true);
     },
     open(href, signal = new AbortController().signal) {
-      return openFile(links, getFrame(), href, signal);
+      return openFile(links, getFrame(), href, signal, false);
     }
   };
   return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links));

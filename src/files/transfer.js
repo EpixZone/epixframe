@@ -20,6 +20,9 @@ function reportedMap(stats) {
 }
 
 export class MediaTransfer {
+  delivered = 0;
+  reads = 0;
+
   constructor({size, path, objects, request, signal}) {
     this.size = size;
     this.path = path;
@@ -29,8 +32,6 @@ export class MediaTransfer {
     this.pending = new Map();
     this.held = objects || ["."];
     this.started = performance.now();
-    this.delivered = 0;
-    this.reads = 0;
     this.changed = () => {};
   }
 
@@ -104,7 +105,8 @@ export class MediaTransfer {
     const common = {stats, index, size: this.size, complete: this.complete};
     if (!this.objects) {
       const raw = reportedMap(stats);
-      const map = this.complete ? "h".repeat(raw.length || 1) : raw || (this.loading === 0 ? "d" : ".");
+      const fallback = this.loading === 0 ? "d" : ".";
+      const map = this.complete ? "h".repeat(raw.length || 1) : raw || fallback;
       const have = this.complete ? this.size : Math.min(this.size, Math.max(0, Number(stats?.have) || 0));
       const total = stats?.chunks?.groups;
       const groups = raw && Number.isSafeInteger(total) && total >= map.length ? total : null;

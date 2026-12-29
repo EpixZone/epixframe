@@ -215,7 +215,7 @@ function currentInfo(frame) {
   return pendingInfo.get(frame);
 }
 
-export async function openFile(links, frame, href, signal, localOnly = false, onMedia) {
+export async function openFile(links, frame, href, signal, localOnly, onMedia) {
   const link = parseFile(links, href);
   check(link, "Invalid shared file link.");
   signal.throwIfAborted();

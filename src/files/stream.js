@@ -103,7 +103,7 @@ async function source(reader, player, fail, validAddress) {
   return new URL(".epix-preview/" + token, location.href).href;
 }
 
-export async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame, media) {
+export async function showFile(reader, container, status, fail, {pdfViewer, validAddress, frame, media}) {
   if (reader.type === "application/pdf") {
     return openPdf(container, reader, status, fail, pdfViewer, frame);
   }
@@ -115,9 +115,6 @@ export async function showFile(reader, container, status, fail, pdfViewer, valid
     player.alt = reader.name;
     player.onload = () => { status.textContent = ""; };
   } else {
-
-    player.playsInline = true;
-    player.preload = "metadata";
     player.setAttribute("aria-label", reader.name);
     player.onwaiting = () => { status.textContent = "Buffering…"; };
     player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };

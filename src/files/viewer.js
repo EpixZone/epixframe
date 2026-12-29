@@ -168,7 +168,9 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
       view.title.textContent = file.name;
       void addSharing(view.panel, getFrame(), files.parse(view.href), file);
       view.status.textContent = "Opening preview…";
-      await showFile(file, view.viewer, view.status, fail, pdfViewer, links.validAddress, getFrame(), player);
+      await showFile(file, view.viewer, view.status, fail, {
+        pdfViewer, validAddress: links.validAddress, frame: getFrame(), media: player
+      });
     } catch (error) {
       fail(error);
     }

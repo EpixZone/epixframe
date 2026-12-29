@@ -78,7 +78,8 @@ function timeline(player, signal) {
     seek.style.setProperty("--ep-fill", 100 * value / (duration || 1) + "%");
     // A distant seek can leave gaps between buffered ranges.
     const fills = [];
-    for (let i = 0; duration && i < player.buffered.length; i++) {
+    const ranges = duration ? player.buffered.length : 0;
+    for (let i = 0; i < ranges; i++) {
       const start = 100 * player.buffered.start(i) / duration;
       const end = 100 * player.buffered.end(i) / duration;
       fills.push("linear-gradient(90deg, transparent " + start + "%, #899dad " + start +
