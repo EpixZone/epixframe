@@ -1,4 +1,5 @@
-import { xiteLinks } from './xite-links.js';
+import { validPublicSlot, xiteLinks } from './xite-links.js';
+import { prerequisite, ensureXite, requireStartup, sharedAsset, loadSharedScript } from './prerequisites.js';
 import { watchDbQuery } from './watch-db-query.js';
 
 /**
@@ -26,6 +27,14 @@ function withKey(u, key) {
   if (u.search) sep = '&';
   else if (bare.charAt(bare.length - 1) === '?') sep = '';
   return bare + sep + 'ajax_key=' + encodeURIComponent(key) + hash;
+}
+
+function validPublicContent(content) {
+  const limit = 256 * 1024;
+  if (typeof content !== 'string' || !content || content.length % 4 !== 0 ||
+      content.length > Math.ceil(limit / 3) * 4) return false;
+  const padding = content.endsWith('==') ? 2 : Number(content.endsWith('='));
+  return content.length / 4 * 3 - padding <= limit && /^[A-Za-z0-9+/]+={0,2}$/.test(content);
 }
 
 function writesDatabase({cmd, params}) {
@@ -276,6 +285,40 @@ class EpixFrame {
   // ---------------------------------------------------------------------------
   // File operations
   // ---------------------------------------------------------------------------
+
+  // Requesting read permission is always an explicit action. Neither public
+  // file helper prompts for access on the caller's behalf.
+  xitePrerequisite(address, download = false) { return prerequisite(this, address, download); }
+  ensurePrerequisite(address, signal) { return ensureXite(this, address, signal); }
+  ensurePrerequisites(signal) { return requireStartup(this, signal); }
+  sharedAssetGet(url) { return sharedAsset(this, url); }
+  loadSharedScript(url, signal) { return loadSharedScript(this, url, signal); }
+
+  async corsPermission(address) {
+    if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid Xite address');
+    return this.cmd('corsPermission', [address]);
+  }
+
+  async publicFileGet(url, options = {}) {
+    if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid read options');
+    const params = { url };
+    if (options.prepare_only !== undefined) {
+      if (typeof options.prepare_only !== 'boolean') throw new TypeError('Invalid prepare_only');
+      params.prepare_only = options.prepare_only;
+    }
+    return this.cmd('publicFileGet', params);
+  }
+
+  async publicFilePublish({address, directory, filename, content_base64}) {
+    if (!xiteLinks.validAddress(address) || !validPublicSlot(directory, filename)) {
+      throw new TypeError('Invalid public file slot');
+    }
+    if (!validPublicContent(content_base64)) {
+      throw new TypeError('Expected base64 data for a public file of 1 to 262144 bytes');
+    }
+    return this.cmd('publicFilePublish', {address, directory, filename, content_base64});
+  }
 
   fileGet(path, opts) {
     var params = { inner_path: path };

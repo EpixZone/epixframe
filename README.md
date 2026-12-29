@@ -2,7 +2,7 @@
 
 Unified communication library for EpixNet sites. Provides the iframe-to-wrapper postMessage bridge, 60+ convenience methods for every EpixNet API command, and a minimal event system.
 
-**19 KB minified**, zero dependencies. See [unreleased changes](CHANGELOG.md).
+Zero runtime dependencies. See [unreleased changes](CHANGELOG.md).
 
 ## Installation
 
@@ -15,6 +15,8 @@ folder (pick the release tag you want) and commit it into your xite:
 | `dist/epixframe.min.js` | Script tag (minified UMD). Recommended. |
 | `dist/epixframe.js` | Script tag (readable UMD). |
 | `dist/epixframe.esm.js` | ES module (`<script type="module">` or a bundler). |
+| `dist/epix-files.js` | Optional [file previews](#file-previews) with `window.EpixFiles`. |
+| `dist/epix-files.esm.js` | Optional file previews with the named export `create`. |
 
 For example, save `dist/epixframe.min.js` as `js/lib/epixframe.min.js` in
 your xite and sign it with the rest of the xite's files.
@@ -200,6 +202,125 @@ remove(); // Stop listening when the composer closes.
 - `installPaste(editor, accepts)` handles plain text in a textarea or
   contenteditable. Pass a third argument to delegate to matching editors
   under a root. The returned function removes the listener.
+
+### File previews
+
+Any Xite can use EpixFiles to convert pasted local URLs to portable links
+and show preview cards. Load `epix-files.js` after EpixFrame and include
+`extras/epix-files.css`. Copy `extras/lockr-worker.js` beside the HTML page
+so the browser can stream media on an isolated, secure Xite origin.
+Sign these files with your Xite. For TypeScript, copy both declaration
+files from `types/` alongside the matching JavaScript files.
+
+```js
+const files = EpixFiles.create({frame: epixFrame, links: EpixFrame.links});
+const stopPaste = files.installPaste(document, 'textarea.comment');
+const body = files.portableText(editor.value); // Save this text.
+files.mount(article); // After rendering the saved text safely.
+
+// When removing the article or editor
+files.closeIn(article);
+stopPaste();
+```
+
+Use `files.reference(address, 'gallery/photo.png', sha512)` with the
+64 lowercase hex characters from the signed file declaration. Unsupported
+references return `null`. A preview click checks read permission for the
+**source Xite** and opens the selected file. The grant covers the Xite.
+The optional `inlineImage` adapter can display approved public image slots
+directly. Use `files.mount(article, {manualPictures: true})` to wait for a
+click on those images too.
+
+- Signed root files can be up to 16 MiB. Public user files can be up to
+  256 KiB. These previews buffer the file in memory.
+- Public Lockr links (`epix://address/?file=id`) support verified ranges
+  for files up to 256 MiB. Without the service worker, media playback
+  buffers up to 16 MiB. Open encrypted files in Lockr.
+- Images, audio and video use browser codecs. HTML and SVG have no inline preview.
+  For PDFs, configure the [shared viewer](#shared-viewer) below.
+- To build your own player, call `await files.open(href, signal)` from a
+  user action. The reader exposes `name`, `type`, `size` and an async
+  `read(start, end)` with an exclusive end. Request up to 1 MiB per range.
+
+### Xite prerequisites
+
+Declare up to eight distinct direct dependencies in signed `content.json`.
+For example, a Xite that only needs Epix Lockr for PDF previews can add
+this optional entry.
+
+```json
+{
+  "prerequisites": [{
+    "address": "epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a",
+    "title": "Epix Lockr",
+    "required": false
+  }]
+}
+```
+
+For a dependency needed at startup, set `required` to `true` and
+explicitly wait before starting your app.
+
+```js
+epixFrame.once('openWebsocket', async () => {
+  try {
+    await epixFrame.ensurePrerequisites();
+  } catch (error) {
+    showRetry(error);
+    return;
+  }
+  startApp();
+});
+```
+
+The helper checks required entries in order, one level deep. For an
+optional feature use `await epixFrame.ensurePrerequisite(address, signal)`
+when requested. The local wrapper asks before adding a missing Xite,
+which may then seed files to peers. It displays peer discovery and
+download progress. Declining rejects the wait. Polling stops after about
+two minutes or when the signal aborts. Stopping the wait leaves the
+node's download alone.
+
+For custom UI, `await epixFrame.xitePrerequisite(address)` checks status
+without asking to install. Pass `true` as the second argument to request
+installation. The result includes `status` (`missing`, `declined`,
+`downloading` or `ready`) and any available `clone_status` counters.
+
+### Shared viewer
+
+A provider can export installed scripts and styles by listing paths in
+`shared_assets` in its signed root manifest. Each must be a regular
+`files` entry of up to 2 MiB, for example `vendor/viewer.js` or
+`css/viewer.css`. Use the provider's signed `files[path].sha512` as the
+pin in `epix://address/path?sha512=pin`.
+
+- `await epixFrame.sharedAssetGet(url)` returns verified bytes as a
+  `Uint8Array`. It requires a locally installed provider and grants no
+  access to other files.
+- `await epixFrame.loadSharedScript(url, signal)` loads a pinned script
+  once per frame. **It runs with your Xite's permissions.** Review the
+  script and keep the address and pins in your signed code. Never take
+  these values from posts or other user input.
+
+For PDF previews, use the optional prerequisite above and pass
+`pdfViewer: {address, pins}` to `EpixFiles.create`. Copy `address` from the
+[reviewed Lockr starter](https://github.com/EpixZone/EpixLockr-Xite/blob/3d73aba10d6df2527fcb6f74e19415023ac2f9f8/scripts/starter/content.json)
+and map `pdf-viewer.js`, `vendor/pdf.js` and `vendor/pdf-worker.js` to
+their respective pins in `pins`. EpixFiles checks the installed viewer
+when a PDF opens. Download consent and access to the document are
+separate decisions.
+
+### Public user files
+
+`EpixFrame.links.parsePublicFile(url)` recognizes
+`epix://address/data/users/name.epix/filename?sha512=pin`. The store's
+signed `public_file` policy specifies the filename and authorized writer.
+
+| Method | Description |
+|--------|-------------|
+| `corsPermission(address)` | Request read access to another Xite. The default xID profile photo slot already allows reads. |
+| `publicFileGet(url)` | Read a verified file as base64. Pass `{prepare_only: true}` as a second argument to prepare the file and return `true`. |
+| `publicFilePublish({address, directory, filename, content_base64})` | Ask to sign and publish 1 byte to 256 KiB for the selected xID. Returns `{url, published, peers}`. Check `published` before sharing. |
 
 ### Files
 

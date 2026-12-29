@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add opt-in startup checks and on-demand downloads for signed Xite
+  prerequisites, with wrapper confirmation and progress updates.
+- Read pinned scripts and styles from the signed exports of installed Xites.
+- Add public file reads and publishing, explicit cross-Xite read permission
+  and the optional EpixFiles viewer for signed media and Lockr links.
+  PDF previews reuse an installed viewer.
+
 - Add `EpixFrame.links` for address checks, portable links, local resolution
   and opt-in paste conversion in text and rich editors.
 

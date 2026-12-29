@@ -36,6 +36,21 @@ function splitRef(ref) {
   return { address: parts[1], path: parts[2] };
 }
 
+// Match the node's public_file slot policy before sending a read or write.
+export function validPublicSlot(directory, filename) {
+  return typeof directory === 'string' && typeof filename === 'string'
+    && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.epix$/.test(directory)
+    && filename !== 'content.json' && /^[a-z][a-z0-9._-]{0,63}$/.test(filename);
+}
+
+function parsePublicFile(href) {
+  const ref = splitRef(href);
+  if (!ref) return null;
+  const match = /^\/data\/users\/([^/]+)\/([^/?]+)\?sha512=([0-9a-f]{64})$/.exec(ref.path);
+  if (!match || !validPublicSlot(match[1], match[2])) return null;
+  return { address: ref.address, directory: match[1], filename: match[2], sha512: match[3] };
+}
+
 function toEpix(href) {
   if (typeof href !== 'string' || href.length > 2048) return null;
   const web = /^https?:\/\/(\[::1\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/.*)$/i.exec(href);
@@ -160,5 +175,5 @@ function installPaste(root, accepts, selector) {
 }
 
 export const xiteLinks = Object.freeze({
-  validAddress, toEpix, toLocal, portableText, portablePaste, installPaste
+  validAddress, parsePublicFile, toEpix, toLocal, portableText, portablePaste, installPaste
 });

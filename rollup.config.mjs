@@ -1,5 +1,12 @@
 export default [
   {
+    input: 'src/files/index.js',
+    output: [
+      { file: 'dist/epix-files.js', format: 'umd', name: 'EpixFiles', exports: 'named' },
+      { file: 'dist/epix-files.esm.js', format: 'es' }
+    ]
+  },
+  {
     input: 'src/epixframe.js',
     output: {
       file: 'dist/epixframe.js',

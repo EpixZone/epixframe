@@ -1,0 +1,198 @@
+// The reader accepts signed public slots and digest-pinned Xite assets.
+// Lockr v1 files use verified ranges from a catalog and numbered objects.
+const MiB = 1024 * 1024;
+const catalogPath = "data/catalog.json";
+const fileId = /^[a-f0-9]{32}$/;
+const extensions = new Map(Object.entries({
+  webm: "video/webm", mp4: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
+  webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", avif: "image/avif",
+  mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
+  wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf"
+}));
+const mediaTypes = new Set(extensions.values());
+const aliases = new Map([["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
+  ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"]]);
+
+function mediaType({ type, name }) {
+  if (mediaTypes.has(type)) return type;
+  if (type && type !== "application/octet-stream") return aliases.get(type);
+  return extensions.get(/\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase());
+}
+
+function check(ok, message = "The signed file information is invalid.") {
+  if (!ok) throw new Error(message);
+}
+
+function declaration(info, maximum) {
+  check(Number.isSafeInteger(info?.size) && info.size > 0 && info.size <= maximum);
+  check(typeof info.sha512 === "string" && /^[a-f0-9]{64}$/.test(info.sha512));
+  return info;
+}
+
+async function digest(bytes) {
+  if (globalThis.crypto?.subtle) {
+    const hash = await crypto.subtle.digest("SHA-512", bytes);
+    return Array.from(new Uint8Array(hash, 0, 32), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+  if (globalThis.ethers) return ethers.sha512(bytes).slice(2, 66);
+  throw new Error("Use a secure EpixNet tab to verify this preview, or open the file in Lockr.");
+}
+
+// fileNeed verifies the node's current version. Also compare each response
+// to the same snapshot, so a sync cannot mix versions during playback.
+async function verified(request, path, info, binary) {
+  check(await request("fileNeed", { inner_path: path, max_bytes: info.size }) === "ok", "This file is unavailable.");
+  const result = await request("fileGet", {
+    inner_path: path, required: false, format: binary ? "base64" : "text", max_bytes: info.size
+  });
+  check(typeof result === "string", "The file has not arrived. Try again.");
+  const expected = binary ? 4 * Math.ceil(info.size / 3) : info.size;
+  check(result.length <= expected);
+  const bytes = binary ? Uint8Array.from(atob(result), c => c.codePointAt(0)) : new TextEncoder().encode(result);
+  check(bytes.length === info.size && await digest(bytes) === info.sha512,
+    "The file changed or is incomplete. Close and reopen the preview.");
+  return binary ? bytes : JSON.parse(result);
+}
+
+function selected(catalog, id) {
+  check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= 4096);
+  const files = catalog.files.filter(file => file?.id === id);
+  check(files.length === 1, "This file is no longer available.");
+  const entry = files[0];
+  check(!Object.hasOwn(entry, "envelope") && !Object.hasOwn(entry, "sealed"),
+    "This file is encrypted. Open it in Lockr to unlock it.");
+  check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
+    !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
+  check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB);
+  const object = entry.object ?? id;
+  check(typeof object === "string" && fileId.test(object));
+  const type = mediaType(entry);
+  check(type, "No inline preview for this format. Open the file in Lockr.");
+  return { name: entry.name, size: entry.size, object, type };
+}
+
+function reader(details, declarations, request, signal) {
+  const { object, size } = details;
+  const prefix = "data/objects/" + object + "/";
+  const cache = new Map();
+  signal.addEventListener("abort", () => cache.clear(), { once: true });
+  async function chunk(index) {
+    signal.throwIfAborted();
+    if (!cache.has(index)) {
+      const path = prefix + index + ".bin";
+      const info = declaration(declarations?.[path], MiB);
+      check(info.size === Math.min(MiB, size - index * MiB));
+      const data = await verified(request, path, info, true);
+      signal.throwIfAborted();
+      if (cache.size === 2) cache.delete(cache.keys().next().value);
+      cache.set(index, data);
+    }
+    return cache.get(index);
+  }
+
+  // Serialize concurrent PDF and player requests. Every caller receives
+  // a separate transferable buffer, including ranges across a chunk edge.
+  let pending = Promise.resolve();
+  function read(start, end) {
+    const result = pending.then(async () => {
+      check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+        start >= 0 && start < end && end <= size && end - start <= MiB, "Invalid byte range.");
+      const index = Math.floor(start / MiB);
+      const first = await chunk(index);
+      const split = (index + 1) * MiB;
+      const second = end > split ? await chunk(index + 1) : null;
+      signal.throwIfAborted();
+      const bytes = new Uint8Array(end - start);
+      bytes.set(first.subarray(start % MiB, end - index * MiB));
+      if (second) bytes.set(second.subarray(0, end - split), split - start);
+      return bytes;
+    });
+    pending = result.catch(() => {});
+    return result;
+  }
+  return { ...details, read, signal };
+}
+// Only ordinary, relative paths in the signed root are eligible. User
+// directories must go through publicFileGet and its separate slot policy.
+function parseAsset(links, href) {
+  const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/([^?]+)\?sha512=([0-9a-f]{64})$/.exec(href);
+  if (!match || !links.validAddress(match[1])) return null;
+  const [, address, path, sha512] = match;
+  if (path.startsWith("data/users/")) return null;
+  const parts = path.split("/");
+  if (parts.some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(part))) return null;
+  const filename = parts.at(-1);
+  if (!mediaType({name: filename})) return null;
+  return { address, path, filename, sha512 };
+}
+
+export function parseFile(links, href) {
+  if (typeof href !== "string" || href.length > 384) return null;
+  const slot = links.parsePublicFile(href);
+  if (slot) return mediaType({name: slot.filename}) ? slot : null;
+  const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?file=([0-9a-f]{32})$/.exec(href);
+  if (match && links.validAddress(match[1])) return { address: match[1], id: match[2] };
+  return parseAsset(links, href);
+}
+
+// PublicFileGet verifies the signed declaration, policy and digest on the node.
+// Never point an element at the raw HTTP path of a permissioned file.
+async function openSlot(link, href, frame, signal) {
+  const maximum = 256 * 1024;
+  const data = await frame.publicFileGet(href);
+  signal.throwIfAborted();
+  check(typeof data === "string" && data.length > 0 && data.length <= 4 * Math.ceil(maximum / 3),
+    "The signed file is unavailable.");
+  const bytes = Uint8Array.from(atob(data), character => character.codePointAt(0));
+  check(bytes.length > 0 && bytes.length <= maximum, "Invalid signed file size.");
+  return buffered(link.filename, bytes, signal);
+}
+
+function buffered(name, bytes, signal) {
+  return {
+    name, type: mediaType({name}), size: bytes.length, signal,
+    async read(start, end) {
+      signal.throwIfAborted();
+      check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+        start >= 0 && start < end && end <= bytes.length, "Invalid byte range.");
+      return bytes.slice(start, end);
+    }
+  };
+}
+
+export async function openFile(links, frame, href, signal) {
+  const link = parseFile(links, href);
+  check(link, "Invalid shared file link.");
+  signal.throwIfAborted();
+
+  // A grant belongs to the source Xite. Let the wrapper recheck it each time.
+  const grant = await frame.corsPermission(link.address).catch(() => null);
+  signal.throwIfAborted();
+  check(grant === "ok", "Access was not granted.");
+  if (link.directory) return openSlot(link, href, frame, signal);
+  return openManifest(link, frame.cmd.bind(frame), signal);
+}
+
+async function openManifest(link, cmd, signal) {
+  const prefix = "cors-" + link.address + "/";
+  async function request(command, params) {
+    signal.throwIfAborted();
+    const result = await cmd(command, { ...params, inner_path: prefix + params.inner_path });
+    signal.throwIfAborted();
+    return result;
+  }
+  const raw = await request("fileGet", { inner_path: "content.json", required: true, max_bytes: 32 * MiB });
+  check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
+  const root = JSON.parse(raw);
+  check(root?.address === link.address);
+  if (link.path) {
+    const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
+    check(info.sha512 === link.sha512, "The shared revision is unavailable.");
+    const bytes = await verified(request, link.path, info, true);
+    signal.throwIfAborted();
+    return buffered(link.filename, bytes, signal);
+  }
+  const info = declaration(root.files?.[catalogPath], 8 * MiB);
+  const catalog = await verified(request, catalogPath, info, false);
+  return reader(selected(catalog, link.id), root.files_optional, request, signal);
+}

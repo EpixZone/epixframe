@@ -1,0 +1,37 @@
+import { openFile, parseFile } from "./reader.js";
+import { createViewer } from "./viewer.js";
+
+// Standalone integration for any EpixFrame client. Pass the frame directly
+// or supply a lazy getter if the scripts run before the app is constructed.
+export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage, pdfViewer } = {}) {
+  if (!frame || !links?.parsePublicFile) throw new TypeError("Expected a frame and EpixFrame.links");
+  const getFrame = typeof frame === "function" ? frame : () => frame;
+  const parse = href => parseFile(links, href);
+  const accepts = href => !!parse(href);
+  const files = {
+    parse,
+    accepts,
+    reference(address, path, sha512) {
+      const url = "epix://" + address + "/" + path + "?sha512=" + sha512;
+      const link = parse(url);
+      if (!link || link.address !== address || link.sha512 !== sha512) return null;
+      return url;
+    },
+    isPicture(href) {
+      return !!inlineImage && !!links.parsePublicFile(href) && inlineImage.accepts(href);
+    },
+    portableText(text, start, end) {
+      return links.portableText(text, accepts, start, end);
+    },
+    portablePaste(value, start, end, pasted) {
+      return links.portablePaste(value, start, end, pasted, accepts);
+    },
+    installPaste(root, selector) {
+      return links.installPaste(root, accepts, selector);
+    },
+    open(href, signal = new AbortController().signal) {
+      return openFile(links, getFrame(), href, signal);
+    }
+  };
+  return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links.validAddress));
+}
