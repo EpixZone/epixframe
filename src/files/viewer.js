@@ -1,4 +1,7 @@
+import { addSharing } from "./sharing.js";
 import { trimLinkPunctuation } from "../link-token.js";
+import { openFile } from "./reader.js";
+import { mountPlayback } from "./playback.js";
 import { showFile } from "./stream.js";
 
 function element(tag, className, text) {
@@ -23,7 +26,7 @@ function expand(view) {
 
 // Every client owns its preview and abort controller. Creating one never
 // modifies the page or opens a connection to another Xite.
-export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddress) {
+export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
   const pending = new WeakMap();
   const active = new Set();
   let visibility, manual, removals;
@@ -154,12 +157,18 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, validAddre
       }
     }
     try {
-      const file = localOnly ? await files.openLocal(view.href, signal) : await files.open(view.href, signal);
+      let player;
+      const file = await openFile(links, getFrame(), view.href, signal, localOnly, (type, transfer) => {
+        expand(view);
+        view.status.textContent = "";
+        player = mountPlayback(view.viewer, type, transfer);
+      });
       signal.throwIfAborted();
       expand(view);
       view.title.textContent = file.name;
+      void addSharing(view.panel, getFrame(), files.parse(view.href), file);
       view.status.textContent = "Opening preview…";
-      await showFile(file, view.viewer, view.status, fail, pdfViewer, validAddress, getFrame());
+      await showFile(file, view.viewer, view.status, fail, pdfViewer, links.validAddress, getFrame(), player);
     } catch (error) {
       fail(error);
     }

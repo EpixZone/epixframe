@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add DeFlix playback controls and transfer details for audio and video.
+- Show peer sharing on preview cards and let users change it through
+  EpixNet's confirmation dialog.
+
 - Reopen visible, locally available media using an existing grant. Add
   `openLocal` and `publicFileGetLocal` for reads that never start a download.
 - Add opt-in startup checks and on-demand downloads for signed Xite

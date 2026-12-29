@@ -1,0 +1,242 @@
+// Controls bind to the same media element that owns the verified stream.
+const icons = {
+  play: "M7 4 20 12 7 20Z",
+  pause: "M6 5H10V19H6ZM14 5H18V19H14Z",
+  back: "M8 2 4 6 8 10M4 6H14A8 8 0 1 1 5.9 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
+  forward: "M16 2 20 6 16 10M20 6H10A8 8 0 1 0 18.1 16 M9 13l1-1v5 M14 12h1q1 0 1 1v3q0 1-1 1h-1q-1 0-1-1v-3q0-1 1-1",
+  sound: "M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 5Q26 12 19 19",
+  muted: "M3 9H7L12 5V19L7 15H3ZM16 10 21 15M21 10 16 15",
+  full: "M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15",
+  exit: "M9 4V9H4M20 9H15V4M15 20V15H20M4 15H9V20"
+};
+
+function part(tag, name, ...children) {
+  const node = document.createElement(tag);
+  node.className = "ep-" + name;
+  node.append(...children);
+  return node;
+}
+
+function setIcon(button, name, label) {
+  if (button.title === label) return;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", icons[name]);
+  const solid = name === "play" || name === "pause";
+  path.setAttribute("fill", solid ? "currentColor" : "none");
+  path.setAttribute("stroke", solid ? "none" : "currentColor");
+  path.setAttribute("stroke-width", name === "back" || name === "forward" ? "1.55" : "1.9");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.replaceChildren(svg);
+}
+
+function button(name, icon, label, action, signal) {
+  const node = part("button", name);
+  node.type = "button";
+  setIcon(node, icon, label);
+  node.addEventListener("click", action, {signal});
+  return node;
+}
+
+function range(name, label) {
+  const input = part("input", name);
+  input.type = "range";
+  input.min = input.value = "0";
+  input.max = "1";
+  input.step = "any";
+  input.setAttribute("aria-label", label);
+  return input;
+}
+
+function clock(seconds) {
+  const total = Math.floor(seconds);
+  const pad = value => String(value).padStart(2, "0");
+  const minutes = Math.floor(total / 60);
+  const prefix = minutes >= 60 ? Math.floor(minutes / 60) + ":" + pad(minutes % 60) : minutes;
+  return prefix + ":" + pad(total % 60);
+}
+
+function timeline(player, signal) {
+  const seek = range("seek", "Seek");
+  const time = part("span", "time");
+  let scrubbing = false;
+  function paint() {
+    const duration = Number.isFinite(player.duration) ? player.duration : 0;
+    seek.disabled = duration <= 0;
+    seek.max = String(duration || 1);
+    if (!scrubbing) seek.value = String(player.currentTime);
+    const value = seek.valueAsNumber;
+    time.textContent = clock(value) + " / " + (duration ? clock(duration) : "–:––");
+    seek.setAttribute("aria-valuetext", time.textContent);
+    seek.style.setProperty("--ep-fill", 100 * value / (duration || 1) + "%");
+    // A distant seek can leave gaps between buffered ranges.
+    const fills = [];
+    for (let i = 0; duration && i < player.buffered.length; i++) {
+      const start = 100 * player.buffered.start(i) / duration;
+      const end = 100 * player.buffered.end(i) / duration;
+      fills.push("linear-gradient(90deg, transparent " + start + "%, #899dad " + start +
+        "% " + end + "%, transparent " + end + "%)");
+    }
+    seek.style.setProperty("--ep-buffer", fills.join(",") || "none");
+  }
+
+  // Preview the drag locally. Only committing the thumb requests a new range.
+  seek.addEventListener("input", () => { scrubbing = true; paint(); }, {signal});
+  seek.addEventListener("change", () => {
+    scrubbing = false;
+    if (!seek.disabled) player.currentTime = seek.valueAsNumber;
+    paint();
+  }, {signal});
+  seek.addEventListener("pointercancel", () => { scrubbing = false; paint(); }, {signal});
+  for (const event of ["loadedmetadata", "durationchange", "timeupdate", "progress", "seeked"]) {
+    player.addEventListener(event, paint, {signal});
+  }
+  paint();
+  return {seek, time};
+}
+
+function soundControls(player, signal) {
+  const volume = range("volume", "Volume");
+  const mute = button("mute", "sound", "Mute", () => {
+    if (player.volume === 0) {
+      player.volume = 0.5;
+      player.muted = false;
+    } else player.muted = !player.muted;
+  }, signal);
+  function update() {
+    const silent = player.muted || player.volume === 0;
+    setIcon(mute, silent ? "muted" : "sound", silent ? "Unmute" : "Mute");
+    volume.value = String(player.muted ? 0 : player.volume);
+    const percent = Math.round(volume.valueAsNumber * 100) + "%";
+    volume.setAttribute("aria-valuetext", percent);
+    volume.style.setProperty("--ep-fill", percent);
+  }
+  volume.addEventListener("input", () => {
+    player.volume = volume.valueAsNumber;
+    player.muted = false;
+    update();
+  }, {signal});
+  player.addEventListener("volumechange", update, {signal});
+  update();
+  return [mute, volume];
+}
+
+function speedControl(player, signal) {
+  const speed = part("select", "speed");
+  speed.setAttribute("aria-label", "Playback speed");
+  speed.title = "Playback speed";
+  for (const rate of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
+    const option = document.createElement("option");
+    option.value = String(rate);
+    option.textContent = rate + "×";
+    speed.append(option);
+  }
+  speed.value = String(player.playbackRate);
+  speed.addEventListener("change", () => { player.playbackRate = Number(speed.value); }, {signal});
+  player.addEventListener("ratechange", () => { speed.value = String(player.playbackRate); }, {signal});
+  return speed;
+}
+
+function fullscreenControl(shell, signal) {
+  const full = button("fullscreen", "full", "Full screen", async () => {
+    try {
+      if (document.fullscreenElement === shell) await document.exitFullscreen();
+      else await shell.requestFullscreen();
+    } catch {
+      // A host may prohibit fullscreen even when the API is present.
+      full.hidden = true;
+    }
+  }, signal);
+  document.addEventListener("fullscreenchange", () => {
+    const on = document.fullscreenElement === shell;
+    setIcon(full, on ? "exit" : "full", on ? "Exit full screen" : "Full screen");
+  }, {signal});
+  return full;
+}
+
+function transport(player, badge, toggle, signal) {
+  const play = button("play", "play", "Play", toggle, signal);
+  const back = button("back", "back", "Back 10 seconds", () => {
+    player.currentTime = Math.max(0, player.currentTime - 10);
+  }, signal);
+  const forward = button("forward", "forward", "Forward 10 seconds", () => {
+    player.currentTime = Math.min(player.duration, player.currentTime + 10);
+  }, signal);
+  function update() {
+    const paused = player.paused || player.ended;
+    setIcon(play, paused ? "play" : "pause", paused ? "Play" : "Pause");
+    if (badge) badge.hidden = !paused;
+    back.disabled = forward.disabled = !Number.isFinite(player.duration) || player.duration <= 0;
+  }
+  for (const event of ["play", "pause", "ended", "durationchange", "loadedmetadata"]) {
+    player.addEventListener(event, update, {signal});
+  }
+  update();
+  return part("span", "transport", back, play, forward);
+}
+
+// Adapted from DeFlix's EpixPlayer. Scope shortcuts to this toolbar so
+// they cannot intercept typing or control a second player in the feed.
+function shortcuts(controls, player, toggle, signal) {
+  controls.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey ||
+        event.target.matches("select, .ep-volume")) return;
+    switch (event.key) {
+      case "k": toggle(); break;
+      case "ArrowLeft": case "j": controls.querySelector(".ep-back").click(); break;
+      case "ArrowRight": case "l": controls.querySelector(".ep-forward").click(); break;
+      case "ArrowUp": player.volume = Math.min(1, player.volume + 0.1); break;
+      case "ArrowDown": player.volume = Math.max(0, player.volume - 0.1); break;
+      case "m": controls.querySelector(".ep-mute").click(); break;
+      case "f": controls.querySelector(".ep-fullscreen")?.click(); break;
+      default: return;
+    }
+    event.preventDefault();
+  }, {signal});
+}
+
+export function addControls(shell, player, signal) {
+  const stage = shell.querySelector(".ep-stage");
+  if (!stage || signal.aborted) return;
+  const controller = new AbortController();
+  const events = controller.signal;
+  const controls = part("span", "controls");
+  let badge;
+  function fallback() {
+    controller.abort();
+    controls.remove();
+    badge?.remove();
+    player.controls = true;
+  }
+  function toggle() {
+    if (player.paused) player.play().catch(error => {
+      if (error.name !== "AbortError" && !events.aborted) fallback();
+    });
+    else player.pause();
+  }
+  try {
+    const {seek, time} = timeline(player, events);
+    const tools = part("span", "tools", ...soundControls(player, events), speedControl(player, events));
+    if (player.tagName === "VIDEO") {
+      badge = button("badge", "play", "Play video", toggle, events);
+      player.addEventListener("click", toggle, {signal: events});
+      if (document.fullscreenEnabled && shell.requestFullscreen) tools.append(fullscreenControl(shell, events));
+      stage.append(badge);
+    }
+    const keys = transport(player, badge, toggle, events);
+    controls.append(seek, part("span", "toolbar", keys, time, tools));
+    shortcuts(controls, player, toggle, events);
+    shell.append(controls);
+    signal.addEventListener("abort", () => controller.abort(), {once: true});
+    player.controls = false;
+  } catch {
+    fallback();
+  }
+}

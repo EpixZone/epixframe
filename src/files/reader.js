@@ -1,3 +1,5 @@
+import { localObjects, MediaTransfer } from "./transfer.js";
+
 // The reader accepts signed public slots and digest-pinned Xite assets.
 // Lockr v1 files use verified ranges from a catalog and numbered objects.
 const MiB = 1024 * 1024;
@@ -75,21 +77,35 @@ function selected(catalog, id) {
 
 // Check the selected object's directory once. The signed snapshot still
 // governs every range, and a later eviction must never start a download.
-async function checkChunks(request, prefix, size, declarations) {
-  const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true });
-  check(Array.isArray(entries));
-  const sizes = new Map(entries.filter(e => e?.is_dir === false).map(e => [e.name, e.size]));
-  for (let start = 0; start < size; start += MiB) {
-    const name = start / MiB + ".bin";
-    const info = declaration(declarations?.[prefix + name], MiB);
-    check(info.size === Math.min(MiB, size - start) && sizes.get(name) === info.size, "File is not fully downloaded.");
-  }
+async function heldChunks(request, prefix, size, declarations, localOnly) {
+  const entries = await request("dirList", { inner_path: prefix.slice(0, -1), stats: true }).catch(() => null);
+  const held = localObjects(Array.isArray(entries) ? entries : [], size);
+  return held.map((state, i) => {
+    const info = declaration(declarations?.[prefix + i + ".bin"], MiB);
+    check(info.size === Math.min(MiB, size - i * MiB));
+    if (localOnly) check(state === "h", "File is not fully downloaded.");
+    return state;
+  });
 }
 
-async function reader(details, declarations, request, signal, localOnly) {
+function isMedia(type) {
+  return type?.startsWith("audio/") || type?.startsWith("video/");
+}
+
+function monitor(onMedia, type, options) {
+  if (!onMedia || !isMedia(type)) return;
+  options.signal.throwIfAborted();
+  const transfer = new MediaTransfer(options);
+  onMedia(type, transfer);
+  return transfer;
+}
+
+async function reader(details, declarations, request, signal, localOnly, onMedia) {
   const { object, size } = details;
   const prefix = "data/objects/" + object + "/";
-  if (localOnly) await checkChunks(request, prefix, size, declarations);
+  const objects = localOnly || (onMedia && isMedia(details.type))
+    ? await heldChunks(request, prefix, size, declarations, localOnly) : null;
+  const transfer = monitor(onMedia, details.type, {size, path: prefix, request, signal, objects});
   signal.throwIfAborted();
   const cache = new Map();
   signal.addEventListener("abort", () => cache.clear(), { once: true });
@@ -99,7 +115,9 @@ async function reader(details, declarations, request, signal, localOnly) {
       const path = prefix + index + ".bin";
       const info = declaration(declarations?.[path], MiB);
       check(info.size === Math.min(MiB, size - index * MiB));
+      transfer?.begin(index);
       const data = await verified(request, path, info, true, localOnly);
+      transfer?.verified(index);
       signal.throwIfAborted();
       if (cache.size === 2) cache.delete(cache.keys().next().value);
       cache.set(index, data);
@@ -111,9 +129,12 @@ async function reader(details, declarations, request, signal, localOnly) {
   // a separate transferable buffer, including ranges across a chunk edge.
   let pending = Promise.resolve();
   function read(start, end) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 0 || start >= end || end > size || end - start > MiB) {
+      return Promise.reject(new Error("Invalid byte range."));
+    }
+    transfer?.queue(start, end);
     const result = pending.then(async () => {
-      check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
-        start >= 0 && start < end && end <= size && end - start <= MiB, "Invalid byte range.");
       const index = Math.floor(start / MiB);
       const first = await chunk(index);
       const split = (index + 1) * MiB;
@@ -122,6 +143,7 @@ async function reader(details, declarations, request, signal, localOnly) {
       const bytes = new Uint8Array(end - start);
       bytes.set(first.subarray(start % MiB, end - index * MiB));
       if (second) bytes.set(second.subarray(0, end - split), split - start);
+      transfer?.served(start, end);
       return bytes;
     });
     pending = result.catch(() => {});
@@ -154,7 +176,7 @@ export function parseFile(links, href) {
 
 // PublicFileGet verifies the signed declaration, policy and digest on the node.
 // Never point an element at the raw HTTP path of a permissioned file.
-async function openSlot(link, href, frame, signal, localOnly) {
+async function openSlot(link, href, frame, signal, localOnly, onMedia, request) {
   const maximum = 256 * 1024;
   const data = localOnly ? await frame.publicFileGetLocal(href) : await frame.publicFileGet(href);
   signal.throwIfAborted();
@@ -162,16 +184,20 @@ async function openSlot(link, href, frame, signal, localOnly) {
     "The signed file is unavailable.");
   const bytes = Uint8Array.from(atob(data), character => character.codePointAt(0));
   check(bytes.length > 0 && bytes.length <= maximum, "Invalid signed file size.");
-  return buffered(link.filename, bytes, signal);
+  const path = "data/users/" + link.directory + "/" + link.filename;
+  const transfer = monitor(onMedia, mediaType({name: link.filename}), {size: bytes.length, path, request, signal});
+  return buffered(link.filename, bytes, signal, transfer);
 }
 
-function buffered(name, bytes, signal) {
+function buffered(name, bytes, signal, transfer) {
+  transfer?.verified(0);
   return {
     name, type: mediaType({name}), size: bytes.length, signal,
     async read(start, end) {
       signal.throwIfAborted();
       check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
         start >= 0 && start < end && end <= bytes.length, "Invalid byte range.");
+      transfer?.served(start, end);
       return bytes.slice(start, end);
     }
   };
@@ -189,7 +215,7 @@ function currentInfo(frame) {
   return pendingInfo.get(frame);
 }
 
-export async function openFile(links, frame, href, signal, localOnly = false) {
+export async function openFile(links, frame, href, signal, localOnly = false, onMedia) {
   const link = parseFile(links, href);
   check(link, "Invalid shared file link.");
   signal.throwIfAborted();
@@ -202,20 +228,20 @@ export async function openFile(links, frame, href, signal, localOnly = false) {
     check(grant === "ok", "Access was not granted.");
   }
   signal.throwIfAborted();
-  const file = link.directory
-    ? await openSlot(link, href, frame, signal, localOnly)
-    : await openManifest(link, frame.cmd.bind(frame), signal, localOnly);
-  return { ...file, localOnly };
-}
-
-async function openManifest(link, cmd, signal, localOnly) {
   const prefix = "cors-" + link.address + "/";
   async function request(command, params) {
     signal.throwIfAborted();
-    const result = await cmd(command, { ...params, inner_path: prefix + params.inner_path });
+    const result = await frame.cmd(command, { ...params, inner_path: prefix + params.inner_path });
     signal.throwIfAborted();
     return result;
   }
+  const file = link.directory
+    ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
+    : await openManifest(link, request, signal, localOnly, onMedia);
+  return { ...file, localOnly };
+}
+
+async function openManifest(link, request, signal, localOnly, onMedia) {
   const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
   check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
   const root = JSON.parse(raw);
@@ -223,11 +249,15 @@ async function openManifest(link, cmd, signal, localOnly) {
   if (link.path) {
     const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
     check(info.sha512 === link.sha512, "The shared revision is unavailable.");
+    const transfer = monitor(onMedia, mediaType({name: link.filename}), {
+      size: info.size, path: link.path, request, signal
+    });
+    transfer?.begin(0);
     const bytes = await verified(request, link.path, info, true, localOnly);
     signal.throwIfAborted();
-    return buffered(link.filename, bytes, signal);
+    return buffered(link.filename, bytes, signal, transfer);
   }
   const info = declaration(root.files?.[catalogPath], 8 * MiB);
   const catalog = await verified(request, catalogPath, info, false, localOnly);
-  return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly);
+  return reader(selected(catalog, link.id), root.files_optional, request, signal, localOnly, onMedia);
 }

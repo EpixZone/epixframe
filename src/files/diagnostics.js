@@ -1,0 +1,129 @@
+// Transfer display adapted from the DeFlix EpixPlayer. The node knows what
+// is stored, while the browser alone knows which times it can play now.
+const colors = {
+  h: ["#43d4c6", "Downloaded"], p: ["#258784", "Partial"],
+  d: ["#ffc25a", "Downloading"], q: ["#a396ff", "Queued"], ".": ["#435366", "Not yet"]
+};
+const known = n => Number.isFinite(n) && n >= 0;
+const number = n => known(n) ? String(n) : "N/A";
+export function bytes(n) {
+  if (!known(n)) return "N/A";
+  if (n < 1024) return Math.round(n) + " B";
+  return n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
+}
+const rate = n => known(n) ? bytes(n) + "/s" : "N/A";
+const secs = n => known(n) ? n.toFixed(1) + " s" : "N/A";
+
+function bufferAhead(player) {
+  const t = player.currentTime;
+  for (let i = 0; i < player.buffered.length; i++) {
+    if (player.buffered.start(i) <= t && player.buffered.end(i) >= t) return player.buffered.end(i) - t;
+  }
+  return 0;
+}
+
+export function health(snapshot, player) {
+  const {stats, complete, ahead} = snapshot;
+  const need = player.duration > 0 ? snapshot.size * player.playbackRate / player.duration : null;
+  const lead = need && known(ahead) ? ahead / need : null;
+  const buffer = bufferAhead(player);
+  if (complete) return {bars: 4, need, lead, buffer, note: "Fully downloaded. Playback can continue offline."};
+  const slow = known(stats?.rate_in) && stats.rate_in < need * 0.9;
+  let bars = [3, 8, 15, 30].filter(bound => lead > bound).length;
+  if (slow && bars) bars--;
+  let note = "Waiting for more file data.";
+  if (bars >= 2) note = "The download is keeping ahead of playback.";
+  else if (slow && buffer < 5) note = "The download is slower than playback. The player may pause to buffer.";
+  else if (stats?.rate_in > 0) note = "Downloading more of this file.";
+  return {bars, note, need, lead, buffer};
+}
+
+// The canvas stays one physical pixel wide per cell or wider. Position
+// is a time estimate and moves independently of download progress.
+export function drawChunks(strip, map, position) {
+  const ctx = strip.getContext("2d");
+  if (!ctx) return;
+  const w = Math.max(strip.clientWidth * 2, map.length);
+  if (strip.width !== w) strip.width = w;
+  ctx.clearRect(0, 0, w, strip.height);
+  const cell = w / map.length;
+  const gap = cell >= 6 ? 2 : 0;
+  for (let i = 0; i < map.length; i++) {
+    ctx.fillStyle = colors[map[i]][0];
+    const start = Math.floor(i * cell);
+    ctx.fillRect(start, 3, Math.floor((i + 1) * cell) - start - gap, strip.height - 6);
+  }
+  const tick = Math.max(0, Math.min(w - 4, Math.round(position * w)));
+  ctx.fillStyle = "#102635";
+  ctx.fillRect(tick - 2, 0, 8, strip.height);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(tick, 0, 4, strip.height);
+}
+
+export function legend(container) {
+  for (const [color, name] of Object.values(colors)) {
+    const label = document.createElement("span");
+    const dot = document.createElement("i");
+    dot.style.backgroundColor = color;
+    label.append(dot, name);
+    container.append(label);
+  }
+}
+
+export function drawSpark(canvas, history, need) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = Math.max(300, canvas.clientWidth * 2), h = canvas.height;
+  if (canvas.width !== w) canvas.width = w;
+  ctx.clearRect(0, 0, w, h);
+  const peak = Math.max(1, need || 0, ...history);
+  const step = w / 90;
+  history.forEach((sample, index) => {
+    const height = Math.round(sample / peak * (h - 6));
+    ctx.fillStyle = sample < need ? colors.d[0] : colors.h[0];
+    ctx.fillRect(w - (history.length - index) * step, h - height, Math.max(1, step - 2), height);
+  });
+  if (!need) return;
+  const y = h - Math.round(need / peak * (h - 6));
+  ctx.fillStyle = "#abbacc";
+  for (let x = 0; x < w; x += 13) ctx.fillRect(x, y, 6, 2);
+}
+
+function cachePercent(s) {
+  if (!s?.served || !known(s.served_cached)) return "N/A";
+  return Math.round(100 * s.served_cached / s.served) + "%";
+}
+
+export function rows(snapshot, state, transfer, outRate) {
+  const s = snapshot.stats, connection = s?.session;
+  const read = s?.readahead;
+  const requested = number(s?.requests) + (s?.duplicates ? " (" + number(s.duplicates) + " repeats)" : "");
+  const connectionCount = connection?.dialed
+    ? number(connection.connected) + " / " + number(connection.dialed) : number(s?.peers_known) + " known";
+  return [
+    ["On device", bytes(snapshot.have) + " / " + bytes(snapshot.size)],
+    ["Player buffer", secs(state.buffer)],
+    ["Download", rate(s?.rate_in)], ["Playback needs", rate(state.need)],
+    ["Node ahead (est.)", secs(state.lead)], ["To player", rate(outRate)],
+    ["In flight", number(s?.inflight)], ["From node cache", cachePercent(s)],
+    ["Node requests", requested], ["Failed chunks", number(s?.batch_failures)],
+    ["Connected / dialed", connectionCount], ["Read ahead", read ? bytes(read.end - read.start) : "Idle"],
+    ["Sent to player", bytes(transfer.delivered)], ["Preview requests", number(transfer.reads)],
+    ["Node session", secs(s?.elapsed)], ["Preview open", secs((performance.now() - transfer.started) / 1000)]
+  ];
+}
+
+// Never copy endpoint strings, addresses, URLs, auth identifiers or node
+// error text into an embedded page's report or clipboard.
+export function peerLines(stats) {
+  if (!Array.isArray(stats?.peers)) return [];
+  return stats.peers.slice().sort((a, b) => b.rate - a.rate).map((p, i) => {
+    const protocol = ["tcp", "quic", "tor", "i2p", "utp"].includes(p.transport) ? " " + p.transport.toUpperCase() : "";
+    const values = ["Peer " + (i + 1) + protocol, rate(p.rate), bytes(p.bytes)];
+    if (known(p.last_ms)) values.push(number(p.last_ms) + " ms/chunk");
+    if (known(p.requests)) values.push(number(p.requests) + " requests");
+    if (p.inflight) values.push(number(p.inflight) + " in flight");
+    if (p.failed) values.push(number(p.failed) + " failed");
+    return values.join(" · ");
+  });
+}

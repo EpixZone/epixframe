@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
+
+const license = readFileSync(new URL('./extras/DeFlix-LICENSE.txt', import.meta.url), 'utf8');
+const banner = '/*! Playback adapted from DeFlix EpixPlayer.\n' + license.trim() + '\n*/';
+
 export default [
   {
     input: 'src/files/index.js',
     output: [
-      { file: 'dist/epix-files.js', format: 'umd', name: 'EpixFiles', exports: 'named' },
-      { file: 'dist/epix-files.esm.js', format: 'es' }
+      { file: 'dist/epix-files.js', banner, format: 'umd', name: 'EpixFiles', exports: 'named' },
+      { file: 'dist/epix-files.esm.js', banner, format: 'es' }
     ]
   },
   {

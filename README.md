@@ -234,6 +234,19 @@ never prompt or fetch missing files from peers. Audio and video wait for
 playback. Use `files.mount(article, {manualPictures: true})` for Data saver
 to keep all previews manual, including approved inline images.
 
+Audio and video cards show a chunk map below the timeline. **Transfer**
+shows the playback buffer, transfer rates, request counts and peer activity.
+**Copy stats** leaves out file paths, peer addresses and raw errors. For a
+Lockr file the map tracks all its objects, with node statistics for the
+active object. For a signed asset it uses the node's own chunk map.
+
+On nodes with [file sharing controls](https://github.com/EpixZone/EpixNet/pull/913),
+downloaded files are shared by default while the source Xite is serving.
+**Don’t share** and **Share** ask for confirmation in EpixNet. Preferences
+apply to identical content across Xites on this node. They leave local
+playback, read grants and other peers' copies alone. Opening a card never
+changes a sharing preference or requests additional files for seeding.
+
 Use `await files.openLocal(href, signal)` for the same local checks in a
 custom renderer. Missing grants or files reject the call. Lockr readers
 check chunk presence up front and verify each range as it is read.

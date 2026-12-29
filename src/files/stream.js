@@ -103,26 +103,26 @@ async function source(reader, player, fail, validAddress) {
   return new URL(".epix-preview/" + token, location.href).href;
 }
 
-export async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame) {
+export async function showFile(reader, container, status, fail, pdfViewer, validAddress, frame, media) {
   if (reader.type === "application/pdf") {
     return openPdf(container, reader, status, fail, pdfViewer, frame);
   }
   const image = reader.type.startsWith("image/");
-  const player = document.createElement(image ? "img" : reader.type.split("/")[0]);
+  const player = media || document.createElement("img");
   player.className = "lockr-media";
   player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
   if (image) {
     player.alt = reader.name;
     player.onload = () => { status.textContent = ""; };
   } else {
-    player.controls = true;
+
     player.playsInline = true;
     player.preload = "metadata";
     player.setAttribute("aria-label", reader.name);
     player.onwaiting = () => { status.textContent = "Buffering…"; };
     player.onplaying = player.onloadedmetadata = () => { status.textContent = ""; };
   }
-  container.replaceChildren(player);
+  if (image) container.replaceChildren(player);
   reader.signal.addEventListener("abort", () => {
     player.onerror = null;
     player.removeAttribute("src");
