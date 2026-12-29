@@ -193,6 +193,144 @@ test('local Lockr ranges require every chunk and still verify bytes after the pr
   await assert.rejects((await files.openLocal(ref)).read(size, size + 3), /incomplete/);
 });
 
+test('a public Lockr file can be in a second folder beyond the first 4,096 catalog rows', async () => {
+  const {files, calls, root, storage} = localFixture();
+  const folders = ['Photos', 'Trips'].map((name, i) => ({id: String(i + 8).repeat(32), name, parent: null}));
+  const rows = Array.from({length: 4097}, (_, i) => ({
+    id: i.toString(16).padStart(32, '0'), name: i + '.png', type: 'image/png', size: data.length,
+    created: 1700000000000, folder: folders[i < 4096 ? 0 : 1].id
+  }));
+  const target = rows.at(-1);
+  const ref = 'epix://' + address + '/?file=' + target.id;
+  const dir = 'data/objects/' + target.id;
+  const chunk = dir + '/0.bin';
+  root.files_optional = {[chunk]: {size: data.length, sha512}};
+  storage.set('cors-' + address + '/' + dir, [{name: '0.bin', size: data.length, is_dir: false}]);
+  storage.set(chunk, data.toString('base64'));
+
+  function catalog(entries) {
+    const raw = JSON.stringify({version: 1, folders, files: entries});
+    storage.set('data/catalog.json', raw);
+    root.files['data/catalog.json'] = {
+      size: Buffer.byteLength(raw), sha512: createHash('sha512').update(raw).digest('hex').slice(0, 64)
+    };
+  }
+  catalog(rows);
+  const file = await files.openLocal(ref);
+  assert.equal(file.name, target.name);
+  assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  calls.length = 0;
+  catalog([...rows, {...target, folder: folders[0].id}]);
+  await assert.rejects(files.openLocal(ref), /no longer available/);
+  catalog([...rows.slice(0, -1), {...target, envelope: {}}]);
+  await assert.rejects(files.openLocal(ref), /encrypted/);
+  catalog([target, ...Array(100_000).fill(null)]);
+  await assert.rejects(files.openLocal(ref), /invalid/);
+  root.files['data/catalog.json'].size = 8 * 1024 * 1024 + 1;
+  await assert.rejects(files.openLocal(ref), /invalid/);
+  assert.ok(!calls.some(([command]) => command === 'dirList'));
+});
+
+function indexedFixture(onRead) {
+  const id = 'ab' + 'c'.repeat(30);
+  const token = 'd'.repeat(32);
+  const ref = 'epix://' + address + '/?file=' + id;
+  const prefix = 'cors-' + address + '/';
+  const catalog = 'data/catalog.json';
+  const lookup = 'data/lookup/ab.json';
+  const folder = 'data/folders/' + token + '.json';
+  const dir = 'data/objects/' + id;
+  const chunk = dir + '/0.bin';
+  const entry = {id, size: data.length, name: 'mountain.png'};
+  const root = {address, files: {}, files_optional: {[chunk]: {size: data.length, sha512}}};
+  const storage = new Map([[chunk, data.toString('base64')]]);
+  function declare(path, value) {
+    const raw = JSON.stringify({version: 1, ...value});
+    storage.set(path, raw);
+    const section = path === catalog ? root.files : root.files_optional;
+    section[path] = {size: Buffer.byteLength(raw), sha512: createHash('sha512').update(raw).digest('hex').slice(0, 64)};
+  }
+  declare(catalog, {indexed: true});
+  declare(lookup, {locations: {[id]: token}});
+  declare(folder, {files: [entry]});
+  const calls = [];
+  const frame = Object.create(EpixFrame.prototype);
+  frame.cmd = async (command, params) => {
+    if (command === 'siteInfo') return {settings: {permissions: ['Cors:' + address]}};
+    if (command === 'corsPermission') return 'ok';
+    assert.ok(params.inner_path.startsWith(prefix));
+    const path = params.inner_path.slice(prefix.length);
+    calls.push([command, path]);
+    if (command === 'dirList') return [{name: '0.bin', is_dir: false, size: data.length}];
+    if (path === 'content.json') return JSON.stringify(root);
+    assert.equal(params.max_bytes, (root.files[path] || root.files_optional[path]).size);
+    if (command === 'fileNeed') return 'ok';
+    assert.equal(command, 'fileGet');
+    assert.equal(params.required, false);
+    onRead?.(path);
+    return storage.get(path);
+  };
+  return {files: create({frame, links: EpixFrame.links}), ref, calls, entry, catalog, lookup, folder,
+    dir, chunk, declare, root, storage};
+}
+
+test('an indexed Lockr link reads one lookup and one folder before streaming its object', async () => {
+  const {files, ref, calls, catalog, lookup, folder, chunk} = indexedFixture();
+  const file = await files.open(ref);
+  const fetch = path => [['fileNeed', path], ['fileGet', path]];
+  assert.deepEqual(calls, [['fileGet', 'content.json'], ...fetch(catalog), ...fetch(lookup), ...fetch(folder)]);
+  assert.equal(file.name, 'mountain.png');
+  assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  assert.deepEqual(calls.slice(-2), fetch(chunk));
+  assert.deepEqual(file.downloads, [{path: chunk, sha512}]);
+});
+
+test('local indexed previews never fetch missing metadata or look in another folder', async () => {
+  const {files, ref, calls, catalog, lookup, folder, dir, storage} = indexedFixture();
+  await files.openLocal(ref);
+  assert.deepEqual(calls, [['fileGet', 'content.json'], ['fileGet', catalog], ['fileGet', lookup],
+    ['fileGet', folder], ['dirList', dir]]);
+  storage.delete(folder);
+  await assert.rejects(files.openLocal(ref), /not arrived/);
+  assert.ok(calls.every(([command]) => command !== 'fileNeed'));
+});
+
+test('indexed links require the signed page bytes, a safe pointer and a unique public file', async () => {
+  for (const part of ['lookup', 'folder']) {
+    const fixture = indexedFixture();
+    const page = fixture[part];
+    const {files, ref, storage, root} = fixture;
+    const raw = storage.get(page);
+    storage.set(page, raw.replace('1', '2'));
+    await assert.rejects(files.open(ref), /incomplete/);
+    root.files_optional[page].size = 8 * 1024 * 1024 + 1;
+    await assert.rejects(files.open(ref), /invalid/);
+    delete root.files_optional[page];
+    await assert.rejects(files.open(ref), /invalid/);
+  }
+  const {files, ref, calls, entry, catalog, lookup, folder, declare} = indexedFixture();
+  declare(catalog, {indexed: true, files: [entry]});
+  for (const token of [undefined, '../other', 'A'.repeat(32), 'a'.repeat(31)]) {
+    declare(lookup, {locations: {[entry.id]: token}});
+    await assert.rejects(files.open(ref), /invalid|no longer available/);
+    assert.equal(calls.at(-1)[1], lookup);
+  }
+  declare(lookup, {locations: {[entry.id]: 'd'.repeat(32)}});
+  for (const rows of [[entry, entry], [{...entry, sealed: true}], [entry, ...Array(4096).fill(null)]]) {
+    declare(folder, {files: rows});
+    await assert.rejects(files.open(ref), /invalid|encrypted|no longer available/);
+  }
+});
+
+test('cancelling an indexed preview during lookup stops before the folder request', async () => {
+  const controller = new AbortController();
+  const {files, ref, calls, lookup} = indexedFixture(path => {
+    if (path === lookup) controller.abort();
+  });
+  await assert.rejects(files.open(ref, controller.signal), {name: 'AbortError'});
+  assert.equal(calls.at(-1)[1], lookup);
+});
+
 test('public Lockr ZIPs use the verified catalog and read bytes only on demand', async () => {
   const {files, calls, root, storage} = localFixture();
   const id = 'c'.repeat(32);
