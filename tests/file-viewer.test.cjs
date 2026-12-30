@@ -270,9 +270,178 @@ function indexedFixture(onRead) {
     onRead?.(path);
     return storage.get(path);
   };
-  return {files: create({frame, links: EpixFrame.links}), ref, calls, entry, catalog, lookup, folder,
-    dir, chunk, declare, root, storage};
+  return {files: create({frame, links: EpixFrame.links}), ref, calls, entry, catalog, lookup, folder, token,
+    dir, chunk, declare, root, storage, frame};
 }
+
+function namedFixture({name = 'Day 1.png', size = data.length, top = false} = {}) {
+  const source = indexedFixture();
+  const {root, chunk, entry, frame, declare, catalog, folder, calls} = source;
+  const album = {id: 'e'.repeat(32), parent: null, name: 'Photos'};
+  const child = {id: 'f'.repeat(32), parent: album.id, name: 'Été'};
+  const folders = top ? [] : [child, album];
+  Object.assign(entry, {layout: 3, folder: top ? null : child.id, name, size, sha512});
+  declare(catalog, {indexed: true, folders, pages: [source.token]});
+  declare(folder, {files: [entry]});
+  delete root.files_optional[chunk];
+  const dir = top ? 'data/public/' : 'data/public/Photos/Été/';
+  const path = dir + name;
+  const manifest = dir + 'content.json';
+  root.includes = {};
+  function pin(inner_path, files_optional, extra = {}) {
+    const raw = JSON.stringify({address, inner_path, files: {}, files_optional, ...extra});
+    source.storage.set(inner_path, raw);
+    const page_sha512 = createHash('sha512').update(raw).digest('hex').slice(0, 64);
+    root.includes[inner_path] = {optional_page: true, includes_allowed: false, files_allowed: '^$', page_sha512};
+  }
+  pin(manifest, {[name]: {size, sha512}});
+  const info = {inner_path: path, size, sha512, is_downloaded: false};
+  const ranges = [];
+  const cmd = frame.cmd;
+  frame.cmd = async (command, args) => {
+    const prefix = 'cors-' + address + '/';
+    if (![prefix + manifest, prefix + path].includes(args?.inner_path)) return cmd(command, args);
+    calls.push([command, args.inner_path.slice(prefix.length)]);
+    if (command === 'fileNeed') return 'ok';
+    if (command === 'fileGet') {
+      assert.equal(args.inner_path, prefix + manifest);
+      assert.equal(args.required, false);
+      assert.equal(args.max_bytes, 8 * 1024 * 1024);
+      return source.storage.get(manifest);
+    }
+    assert.equal(args.inner_path, prefix + path);
+    if (command === 'optionalFileInfo') return info;
+    assert.equal(command, 'fileReadRange');
+    ranges.push(args);
+    return data.subarray(0, args.length).toString('base64');
+  };
+  return {...source, path, manifest, info, folders, ranges, pin};
+}
+
+test('named media fetches only the selected signed page and pins the exact requested range', async () => {
+  const size = 256 * 1024 * 1024;
+  const f = namedFixture({name: 'Day 1.webm', size});
+  const controller = new AbortController();
+  const file = await f.files.open(f.ref, controller.signal);
+  assert.deepEqual(f.calls.slice(-3), [['fileNeed', f.manifest], ['fileGet', f.manifest], ['optionalFileInfo', f.path]]);
+  assert.deepEqual(file.downloads, [{path: f.path, sha512}]);
+  f.info.sha512 = '1'.repeat(64);
+  assert.deepEqual([...await file.read(size - 3, size)], [...data]);
+  assert.deepEqual(f.ranges, [{inner_path: 'cors-' + address + '/' + f.path, offset: size - 3,
+    length: 3, sha512, local_only: false, mirror: true}]);
+  assert.ok(!f.calls.some(([cmd, path]) => cmd === 'fileNeed' && path === f.path));
+  for (const [start, end] of [[0, 0], [-1, 2], [1, size + 1], [1, 2.5], [0, 1048577]]) {
+    await assert.rejects(file.read(start, end), /Invalid byte range/);
+  }
+  controller.abort();
+  await assert.rejects(file.read(0, 1), {name: 'AbortError'});
+  assert.equal(f.ranges.length, 1);
+});
+
+test('passive named previews require a local copy and never fetch a page or any missing range', async () => {
+  const f = namedFixture({top: true});
+  await assert.rejects(f.files.openLocal(f.ref), /not fully/);
+  f.info.is_downloaded = true;
+  const file = await f.files.openLocal(f.ref);
+  assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  assert.equal(f.ranges[0].local_only, true);
+  assert.ok(!Object.hasOwn(f.ranges[0], 'mirror'));
+  assert.equal(f.ranges[0].inner_path, 'cors-' + address + '/data/public/Day 1.png');
+  f.frame.cmd = async () => null;
+  await assert.rejects(file.read(0, 1), /unavailable/);
+  assert.ok(!f.calls.some(([cmd]) => cmd === 'fileNeed'));
+});
+
+test('only the selected folder and its direct signed page are consulted in a multi-page Lockr', async () => {
+  const f = namedFixture();
+  const other = 'a'.repeat(32);
+  const unrelated = 'data/public/Photos/content.json';
+  f.pin(unrelated, {[f.entry.name]: {size: 1, sha512: '0'.repeat(64)}});
+  f.declare('data/folders/' + other + '.json', {files: []});
+  f.declare(f.catalog, {indexed: true, folders: f.folders, pages: [other, f.token]});
+  await f.files.open(f.ref);
+  assert.deepEqual(f.calls.filter(([cmd]) => cmd === 'fileNeed').map(([, path]) => path),
+    [f.catalog, f.lookup, f.folder, f.manifest]);
+  f.declare(f.catalog, {indexed: true, folders: f.folders, pages: [other]});
+  await assert.rejects(f.files.open(f.ref), /invalid/);
+  assert.equal(f.calls.at(-1)[1], f.lookup);
+});
+
+test('stale or absent cached pages never start a passive preview or a network request', async () => {
+  const f = namedFixture();
+  f.info.is_downloaded = true;
+  f.storage.set(f.manifest, f.storage.get(f.manifest) + ' ');
+  await assert.rejects(f.files.openLocal(f.ref), /changed/);
+  f.storage.delete(f.manifest);
+  await assert.rejects(f.files.openLocal(f.ref), /unavailable/);
+  assert.ok(f.calls.every(([cmd]) => cmd === 'fileGet'));
+});
+
+test('a named file requires the exact parent pin and a matching direct child declaration', async () => {
+  const f = namedFixture();
+  const declaration = {[f.entry.name]: {size: f.entry.size, sha512}};
+  for (const page_sha512 of [undefined, 'short', 'a'.repeat(64)]) {
+    f.root.includes[f.manifest].page_sha512 = page_sha512;
+    await assert.rejects(f.files.open(f.ref), /invalid|changed/);
+  }
+  for (const patch of [{address: 'elsewhere'}, {inner_path: 'data/public/content.json'}, {files_optional: {}},
+    {files_optional: {[f.entry.name]: {size: f.entry.size, sha512: 'a'.repeat(64)}}}]) {
+    f.pin(f.manifest, declaration, patch);
+    await assert.rejects(f.files.open(f.ref), /invalid/);
+  }
+  assert.ok(!f.calls.some(([cmd]) => cmd === 'optionalFileInfo' || cmd === 'fileReadRange'));
+});
+
+test('an explicit ZIP download asks for the named file once and reads locally with its pinned digest', async () => {
+  const f = namedFixture({name: 'notes.zip'});
+  const file = await f.files.open(f.ref);
+  await file.materialize();
+  await file.materialize();
+  assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  assert.equal(f.ranges[0].local_only, true);
+  assert.ok(!Object.hasOwn(f.ranges[0], 'mirror'));
+  assert.deepEqual(f.calls.slice(-2), [['fileNeed', f.path], ['fileReadRange', f.path]]);
+  f.frame.cmd = async () => 'AAAA';
+  await assert.rejects(file.read(0, data.length), /changed/);
+});
+
+test('named files reject unsafe segments, invalid folder chains and paths supplied by the entry', async () => {
+  for (const name of ['.hidden.png', 'CON.png', 'a/b.png', 'a\\b.png', 'evil:stream.png', 'a'.repeat(252) + '.png']) {
+    const f = namedFixture({name});
+    await assert.rejects(f.files.open(f.ref), /invalid/);
+    assert.equal(f.calls.at(-1)[1], f.folder);
+  }
+  const f = namedFixture();
+  for (const patch of [{layout: 2}, {layout: '3'}, {path: '/data/index.html'}, {folder: 'bad'},
+    {sha512: 'short'}, {sha512: undefined}, {object: f.entry.id}, {name: 'payload.js', type: 'image/png'}]) {
+    f.declare(f.folder, {files: [{...f.entry, ...patch}]});
+    await assert.rejects(f.files.open(f.ref), /invalid/);
+  }
+  f.declare(f.folder, {files: [f.entry]});
+  const [child, album] = f.folders;
+  for (const folder of [{name: 'CONTENT.JSON'}, {name: '.git'}, {name: '..'}, {parent: child.id}]) {
+    f.declare(f.catalog, {indexed: true, folders: [child, {...album, ...folder}]});
+    await assert.rejects(f.files.open(f.ref), /invalid/);
+  }
+  assert.ok(!f.calls.some(([cmd]) => cmd === 'optionalFileInfo'));
+});
+
+test('named files require the exact delegated page, path and size', async () => {
+  const f = namedFixture();
+  f.root.includes[f.manifest].optional_page = false;
+  await assert.rejects(f.files.open(f.ref), /invalid/);
+  assert.equal(f.calls.at(-1)[1], f.folder);
+  f.root.includes[f.manifest].optional_page = true;
+  f.info.inner_path = 'elsewhere';
+  await assert.rejects(f.files.open(f.ref), /invalid/);
+  f.info.inner_path = f.path;
+  f.info.sha512 = '2'.repeat(64);
+  await assert.rejects(f.files.open(f.ref), /changed/);
+  f.info.sha512 = sha512;
+  f.info.size++;
+  await assert.rejects(f.files.open(f.ref), /invalid/);
+  assert.equal(f.ranges.length, 0);
+});
 
 test('an indexed Lockr link reads one lookup and one folder before streaming its object', async () => {
   const {files, ref, calls, catalog, lookup, folder, chunk} = indexedFixture();

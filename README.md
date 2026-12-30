@@ -260,8 +260,11 @@ An older node can still close the preview without removing the file.
 Select the signal bars on an audio or video player to see the chunk map,
 playback buffer, transfer rates, request counts and peer activity.
 **Copy stats** leaves out file paths, peer addresses and raw errors. For a
-Lockr file the map tracks all its objects, with node statistics for the
-active object. For a signed asset it uses the node's own chunk map.
+named public Lockr file each peer can show the share of the file it
+reported, a strip of available ranges and the age of that report. Unknown
+coverage is shown separately. Older Lockr files use separate objects.
+Their per-peer percentages apply only to the active chunk. For a signed
+asset the player uses the node's chunk map.
 
 Use `await files.openLocal(href, signal)` for the same local checks in a
 custom renderer. Missing grants or files reject the call. Lockr readers

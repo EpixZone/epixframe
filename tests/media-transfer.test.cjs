@@ -8,6 +8,8 @@ const test = require('node:test');
 // directly without exporting diagnostics through the public client.
 const source = readFileSync(require.resolve('../src/files/transfer.js'));
 const transfer = import('data:text/javascript;base64,' + source.toString('base64'));
+const diagnosticsSource = readFileSync(require.resolve('../src/files/diagnostics.js'));
+const diagnostics = import('data:text/javascript;base64,' + diagnosticsSource.toString('base64'));
 const MiB = 1024 * 1024;
 const prefix = 'data/objects/' + 'a'.repeat(32) + '/';
 
@@ -89,6 +91,71 @@ test('local lead stops at gaps and diagnostics are scoped to the active Lockr ob
     ['fileTransferStats', {inner_path: prefix + '2.bin', offset: 10}],
     ['fileTransferStats', {inner_path: prefix + '1.bin', offset: MiB - 1}]
   ]);
+});
+
+test('peer percentages and maps come from a single sample without exposing peer addresses', async () => {
+  const {MediaTransfer} = await transfer;
+  const {peerRows} = await diagnostics;
+  const peers = [
+    {rate: 1, address: 'hidden', availability: {have: 0, size: MiB, map: '..', age: 0}},
+    {rate: 15, transport: 'quic', availability: {have: MiB / 2, size: MiB, map: 'hpp.', age: 9}},
+    {rate: 2, transport: 'hidden', url: 'hidden'}
+  ];
+  const calls = [];
+  const path = 'data/public/Clips/show.webm';
+  const track = new MediaTransfer({
+    path, size: MiB, signal: new AbortController().signal,
+    request: async (...args) => { calls.push(args); return {peers}; }
+  });
+  await track.sample(() => 15);
+  const rows = peerRows(track.snapshot(15));
+  assert.deepEqual(rows.map(row => row.label), [
+    'Peer 1 QUIC · 50% of file · 9 s ago', 'Peer 2 · Availability unknown', 'Peer 3 · 0% of file · just now'
+  ]);
+  assert.deepEqual(rows.map(row => row.map), ['hpp.', undefined, '..']);
+  assert.doesNotMatch(JSON.stringify(rows), /hidden/);
+  assert.deepEqual(calls, [['fileTransferStats', {inner_path: path, offset: 15}]]);
+  assert.equal(peers[0].rate, 1);
+});
+
+test('legacy availability always names the active chunk and uses its actual tail size', async () => {
+  const {MediaTransfer} = await transfer;
+  const {peerRows} = await diagnostics;
+  const peers = [{availability: {have: 24, size: 24, map: 'h', age: 1}}];
+  const track = new MediaTransfer({
+    path: prefix, size: MiB + 24, objects: ['.', '.'],
+    signal: new AbortController().signal, request: async () => ({peers})
+  });
+  await track.sample(() => MiB);
+  assert.equal(peerRows(track.snapshot(MiB))[0].label, 'Peer 1 · 100% of chunk 2 · 1 s ago');
+  assert.deepEqual(peerRows(track.snapshot(0)), []);
+  await track.sample(() => 0);
+  assert.equal(peerRows(track.snapshot(0))[0].label, 'Peer 1 · Availability unknown');
+});
+
+test('malformed peer reports remain unknown and incomplete files never round to full', async () => {
+  const {peerRows} = await diagnostics;
+  const report = {have: MiB - 1, size: MiB, map: 'hp', age: 9};
+  const show = patch => peerRows({size: MiB, stats: {peers: [null, {availability: {...report, ...patch}}]}})[0];
+  assert.match(show({}).label, /99\.9% of file/);
+  assert.match(show({have: 1, map: 'p.'}).label, /<0\.1% of file/);
+  for (const patch of [{have: -1}, {have: MiB + 1}, {have: 0.5}, {size: 1}, {age: -1}, {age: 'bad'},
+    {map: ''}, {map: 'h'.repeat(101)}, {map: 'hqd.'}, {map: '<img>'}]) {
+    const row = show(patch);
+    assert.equal(row.label, 'Peer 1 · Availability unknown');
+    assert.equal(row.map, undefined);
+  }
+});
+
+test('a peer strip paints only availability cells with no playback cursor', async () => {
+  const {drawChunks} = await diagnostics;
+  const fills = [];
+  const ctx = {clearRect() {}, fillRect() { fills.push(this.fillStyle); }};
+  const strip = {clientWidth: 135, height: 18, getContext: () => ctx};
+  drawChunks(strip, 'hp.');
+  assert.deepEqual(fills, ['#43d4c6', '#258784', '#435366']);
+  drawChunks(strip, 'hp.', 0.2);
+  assert.equal(fills.length, 8);
 });
 
 test('a verified ordinary file overrides stale node counts while retaining its reported groups', async () => {

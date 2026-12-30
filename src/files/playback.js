@@ -1,5 +1,5 @@
 import {addControls} from "./controls.js";
-import {bytes, drawChunks, drawSpark, health, legend, peerLines, rows} from "./diagnostics.js";
+import {bytes, drawChunks, drawSpark, health, legend, peerRows, rows} from "./diagnostics.js";
 import {playbackOffset} from "./transfer.js";
 
 function part(name, tag = "span", label = "") {
@@ -16,6 +16,31 @@ function chunkLabel(stats) {
   if (groups > map.length && !complete) return groups + " chunks · " + Math.floor(100 * stats.have / stats.size) + "%";
   const count = complete ? groups : map.split("h").length - 1;
   return count + " / " + groups + (groups === 1 ? " chunk" : " chunks");
+}
+
+function showPeers(peers, snapshot) {
+  const list = peerRows(snapshot);
+  peers.replaceChildren(part("list-title", "strong", "Peers · " + list.length));
+  if (!list.length) {
+    const caption = snapshot.complete ? "No peer needed for playback." : "No active peer data.";
+    peers.append(part("peer", "span", caption));
+  }
+  for (const {label, map, amount, details} of list) {
+    const row = part("peer");
+    row.append(part("value", "strong", label));
+    peers.append(row);
+    if (map) {
+      const strip = part("peer-map", "canvas");
+      strip.height = 18;
+      strip.title = amount;
+      strip.setAttribute("role", "img");
+      strip.setAttribute("aria-label", label + " · " + amount);
+      row.append(strip);
+      drawChunks(strip, map);
+    }
+    row.append(part("peer", "span", details));
+  }
+  return list.map(({label, details}) => label + " · " + details);
 }
 
 function buildPanel(transfer) {
@@ -57,10 +82,7 @@ function buildPanel(transfer) {
       item.append(part("label", "span", name), part("value", "b", value));
       return item;
     }));
-    const list = peerLines(snapshot.stats);
-    const caption = !list.length && snapshot.complete ? "No peer needed for playback." : "No active peer data.";
-    peers.replaceChildren(part("list-title", "strong", "Peers · " + list.length),
-      ...(list.length ? list : [caption]).map(line => part("peer", "span", line)));
+    const list = showPeers(peers, snapshot);
     const scopeText = transfer.objects ? "Node stats for chunk " + (snapshot.index + 1) + ". " : "";
     scope.textContent = scopeText + (snapshot.stats?.last_error ? "Last transfer reported an error. " : "") +
       "File data is checked against signed hashes.";

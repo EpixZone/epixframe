@@ -1,5 +1,5 @@
-// A Lockr file is a sequence of signed 1 MiB objects. A normal signed asset
-// has one path, for which EpixNet may expose a finer-grained EDX chunk map.
+// Legacy Lockr files have one path per 1 MiB object. Named public files
+// have one path with a finer-grained EDX chunk map.
 const MiB = 1024 * 1024;
 const validMap = /^[hpdq.]{1,300}$/;
 
@@ -59,6 +59,7 @@ export class MediaTransfer {
   served(start, end) {
     this.delivered += end - start;
     this.reads++;
+    if (!this.objects) this.loading = undefined;
     if (this.objects) {
       for (let i = Math.floor(start / MiB); i * MiB < end; i++) {
         const left = this.pending.get(i) - 1;
@@ -125,6 +126,8 @@ export class MediaTransfer {
       if (i === this.loading) return "d";
       return this.pending.has(i) ? "q" : ".";
     }).join("");
-    return {...common, map, have, ahead, groups: map.length};
+    // The node reports a peer's inventory for just the requested object.
+    const chunkSize = Math.min(MiB, this.size - index * MiB);
+    return {...common, map, have, ahead, groups: map.length, chunkSize};
   }
 }

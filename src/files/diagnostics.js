@@ -53,6 +53,7 @@ export function drawChunks(strip, map, position) {
     const start = Math.floor(i * cell);
     ctx.fillRect(start, 3, Math.floor((i + 1) * cell) - start - gap, strip.height - 6);
   }
+  if (position === undefined) return;
   const tick = Math.max(0, Math.min(w - 4, Math.round(position * w)));
   ctx.fillStyle = "#102635";
   ctx.fillRect(tick - 2, 0, 8, strip.height);
@@ -113,17 +114,38 @@ export function rows(snapshot, state, transfer, outRate) {
   ];
 }
 
+// A legacy Lockr peer advertises the active 1 MiB object, not the movie.
+// Unknown reports never become empty strips or zero-percent claims.
+function inventory(data, {size, index, chunkSize}) {
+  const scope = chunkSize ? "chunk " + (index + 1) : "file";
+  if (!data || data.size !== (chunkSize ?? size) || !Number.isSafeInteger(data.have) ||
+      data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 ||
+      typeof data.map !== "string" || !/^[hp.]{1,100}$/.test(data.map)) {
+    return {summary: "Availability unknown"};
+  }
+  const tenths = Math.floor(1000 * data.have / data.size);
+  const percent = data.have && !tenths ? "<0.1" : tenths / 10;
+  const age = data.age === 0 ? "just now" : data.age + " s ago";
+  const summary = percent + "% of " + scope + " · " + age;
+  return {summary, map: data.map, amount: bytes(data.have) + " / " + bytes(data.size)};
+}
+
 // Never copy endpoint strings, addresses, URLs, auth identifiers or node
 // error text into an embedded page's report or clipboard.
-export function peerLines(stats) {
+export function peerRows(snapshot) {
+  const {stats} = snapshot;
   if (!Array.isArray(stats?.peers)) return [];
-  return stats.peers.slice().sort((a, b) => b.rate - a.rate).map((p, i) => {
+  const peers = stats.peers.filter(p => p && typeof p === "object" && !Array.isArray(p));
+  peers.sort((a, b) => (known(b.rate) ? b.rate : 0) - (known(a.rate) ? a.rate : 0));
+  return peers.map((p, i) => {
     const protocol = ["tcp", "quic", "tor", "i2p", "utp"].includes(p.transport) ? " " + p.transport.toUpperCase() : "";
-    const values = ["Peer " + (i + 1) + protocol, rate(p.rate), bytes(p.bytes)];
+    const {summary, map, amount} = inventory(p.availability, snapshot);
+    const label = "Peer " + (i + 1) + protocol + " · " + summary;
+    const values = [rate(p.rate), bytes(p.bytes)];
     if (known(p.last_ms)) values.push(number(p.last_ms) + " ms/chunk");
     if (known(p.requests)) values.push(number(p.requests) + " requests");
     if (p.inflight) values.push(number(p.inflight) + " in flight");
     if (p.failed) values.push(number(p.failed) + " failed");
-    return values.join(" · ");
+    return {label, map, amount, details: values.join(" · ")};
   });
 }

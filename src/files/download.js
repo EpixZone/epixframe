@@ -8,6 +8,7 @@ function archiveName(name) {
 export async function saveArchive(reader, status) {
   const step = 1024 * 1024;
   const parts = [];
+  await reader.materialize?.();
   for (let start = 0; start < reader.size; start += step) {
     reader.signal.throwIfAborted();
     status.textContent = "Downloading… " + Math.floor(100 * start / reader.size) + "%";
