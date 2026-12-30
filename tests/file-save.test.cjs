@@ -123,7 +123,7 @@ test('large files cannot fall back to whole-file reads on a shared gateway', asy
 test('a disk writer gets sequential exact ranges and aborts on a short read', async () => {
   const filename = require.resolve('../dist/epix-save.js');
   const context = vm.createContext({Uint8Array, navigator:{userActivation:{isActive:true}}});
-  context.top = context;
+  context.window = context.self = context.top = context;
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, {filename});
   for (const short of [false,true]) {
     const size = 17 * MiB + 7;
@@ -134,7 +134,10 @@ test('a disk writer gets sequential exact ranges and aborts on a short read', as
       async abort() { state = 'aborted'; },
       async close() { state = 'closed'; }
     };
-    context.showSaveFilePicker = async () => ({createWritable: async () => writer});
+    context.showSaveFilePicker = async ({suggestedName}) => {
+      assert.equal(suggestedName, 'test.zip');
+      return {createWritable: async () => writer};
+    };
     const reader = {
       size, signal: new AbortController().signal,
       async read(start,end) {
@@ -143,7 +146,7 @@ test('a disk writer gets sequential exact ranges and aborts on a short read', as
         return new Uint8Array(end - start - Number(short));
       }
     };
-    const pending = context.EpixSave.saveFile({reader,name:'test.zip'});
+    const pending = context.EpixSave.saveFile({reader,name:' . test.zip' + '. '.repeat(25000)});
     if (short) await assert.rejects(pending, /Incomplete download/);
     else await pending;
     assert.equal(state, short ? 'aborted' : 'closed');

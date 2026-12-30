@@ -116,14 +116,23 @@ function streamToBrowser(reader, name, progress) {
   });
 }
 
+function downloadName(name) {
+  const safe = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/gu, "_").trim();
+  let start = 0, end = safe.length;
+  while (start < end && (safe[start] === "." || safe[start] === " ")) start++;
+  while (end > start && (safe[end - 1] === "." || safe[end - 1] === " ")) end--;
+  return safe.slice(start, end) || "download";
+}
+
 // controlPage must install the signed worker only on this Xite's isolated
 // origin. The browser file picker is available in some top-level clients.
 export async function saveFile({reader, name, controlPage, progress = () => {}}) {
   reader.signal.throwIfAborted();
   if (!Number.isSafeInteger(reader.size) || reader.size <= 0) throw new Error("Invalid file size.");
-  const filename = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Cs}]/gu, "_").replace(/^\.+|[. ]+$/g, "").trim() || "download";
+  const filename = downloadName(name);
   if (reader.size <= 16 * step) return saveSmall(reader, filename, progress);
-  if (globalThis.top === globalThis && typeof globalThis.showSaveFilePicker === "function" &&
+  if (typeof window !== "undefined" && window.top === window.self &&
+      typeof globalThis.showSaveFilePicker === "function" &&
       globalThis.navigator?.userActivation?.isActive) {
     return saveToDisk(reader, filename, progress);
   }
