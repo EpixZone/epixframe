@@ -1,4 +1,5 @@
 import { openFile, parseFile, passwordShare } from "./reader.js";
+import { createAttachments } from "./attachments.js";
 import { createViewer } from "./viewer.js";
 
 // Standalone integration for any EpixFrame client. Pass the frame directly
@@ -38,5 +39,6 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
       return openFile(links, getFrame(), href, signal, false);
     }
   };
-  return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links));
+  return Object.assign(files, createViewer(files, getFrame, inlineImage, pdfViewer, links),
+    createAttachments(getFrame, links, pdfViewer?.address));
 }

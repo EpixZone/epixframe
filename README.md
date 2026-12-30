@@ -203,6 +203,59 @@ remove(); // Stop listening when the composer closes.
   contenteditable. Pass a third argument to delegate to matching editors
   under a root. The returned function removes the listener.
 
+### Attachments from Lockr
+
+Load EpixFrame, EpixFiles and the [preview styles](#file-previews).
+Use the main Lockr manager's address from your signed Xite configuration.
+Never take the picker address from a post, link or pasted text.
+
+```js
+const files = EpixFiles.create({frame: epixFrame});
+const stop = files.installAttachments(document, 'textarea.comment', {
+  address: 'epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a'
+});
+
+function sendDraft(form) {
+  if (files.attachmentsPending(form)) return;
+  // Send the draft with its portable links, then end the session.
+  files.cancelAttachments(form);
+}
+
+// Call stop() when unmounting the editor.
+```
+
+**Attach from Lockr** opens the manager in a separate window. Select
+existing files or paste and drop files into the draft. Lockr shows the
+requesting Xite, owner, folder and access before publishing new files.
+Encrypted folders keep their inherited access rules. Sending a link
+doesn't grant the recipient access. Choose sensitive files in Lockr if
+the composing Xite should never see the original bytes.
+
+With a linked xID you can allow automatic uploads to that folder for
+the rest of the draft. Only allow an editor you trust. It can submit
+more files while the approval is active. Close the picker or choose
+**Stop automatic uploads** to end it. Each batch handles up to 100
+nonempty files. The editor inserts only `epix://<address>/?file=<id>`
+links at the caret. Ordinary text paste and `installPaste` still work.
+
+Use `installAttachments(editor, null, options)` for a single textarea or
+contenteditable element. For CodeMirror 5, supply `getCodeMirror(editor)`
+if the editor isn't discovered automatically. Provide `mount(editor, bar)`
+to place controls outside the default location. The manager address
+defaults to the configured `pdfViewer.address` when omitted. Native form
+submission waits for pending attachments. Check `attachmentsPending` for
+custom send actions, and call `cancelAttachments` when reusing a form for
+another draft. Dismissing a draft leaves already signed files in Lockr.
+
+Other picker Xites can define their own protocol. Call
+`epixFrame.openPicker(address)` synchronously inside a user gesture.
+The updated local EpixNet wrapper opens the chosen provider with
+`?pick=1` and returns a MessagePort. Use an isolated loopback origin or
+the HTTPS desktop proxy. Wait for the provider's ready message before
+sending files. Handle `unavailable` (including blocked pop-ups) and
+`cancel`, and send `{type: "done"}` before closing a completed port.
+The wrapper grants no file, signing or merger privileges.
+
 ### File previews
 
 Any Xite can use EpixFiles to convert pasted local URLs to portable links

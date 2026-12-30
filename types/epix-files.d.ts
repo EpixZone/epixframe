@@ -36,6 +36,26 @@ export interface FileReader {
   read(start: number, end: number): Promise<Uint8Array>;
 }
 
+export interface AttachmentCodeMirror {
+  getValue(): string;
+  getCursor(which: 'to'): {line: number; ch: number};
+  indexFromPos(pos: {line: number; ch: number}): number;
+  posFromIndex(index: number): {line: number; ch: number};
+  replaceRange(text: string, from: {line: number; ch: number}, to: {line: number; ch: number}, origin: string): void;
+  getWrapperElement?(): HTMLElement;
+  getOption?(name: 'readOnly'): boolean | string | undefined;
+  save?(): void;
+}
+
+export interface AttachmentOptions {
+  /** Trusted main Lockr address. Defaults to the configured PDF viewer Xite. */
+  address?: string;
+  getCodeMirror?(editor: HTMLElement): AttachmentCodeMirror | null | undefined;
+  /** Insert the toolbar in a custom position outside the editable content. */
+  mount?(editor: HTMLElement, toolbar: HTMLElement): void;
+  onBusy?(editor: HTMLElement, busy: boolean): void;
+}
+
 export interface FileClient {
   parse(href: string): FileReference | null;
   accepts(href: string): boolean;
@@ -46,6 +66,10 @@ export interface FileClient {
   portableText(text: string, start?: number, end?: number): string;
   portablePaste(value: string, start: number, end: number, pasted: string): string;
   installPaste(root: Document | HTMLElement, selector?: string): () => void;
+  /** Bind a single editor or matching editors under a root. Returns a cleanup function. */
+  installAttachments(root: Document | HTMLElement, selector?: string | null, options?: AttachmentOptions): () => void;
+  attachmentsPending(container: Document | HTMLElement): boolean;
+  cancelAttachments(container: Document | HTMLElement): void;
   /** Use an existing grant and local files only. Missing files reject without a prompt. */
   openLocal(href: string, signal?: AbortSignal): Promise<FileReader>;
   /** May prompt for permission to read the source Xite. */

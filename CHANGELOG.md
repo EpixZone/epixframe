@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `openPicker` for a local, user-initiated connection to a picker Xite.
+  Use `installAttachments` to choose files in Lockr or upload pasted and
+  dropped files to an approved folder. Track pending drafts and cancellation.
+
 - Add resumable `fileUpload` and verified `fileReadRange` helpers. Wrap
   page request IDs without overwriting pending callbacks.
 - Stream signed optional files and public Lockr objects beyond 256 MiB.

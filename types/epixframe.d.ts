@@ -306,6 +306,8 @@ export declare class EpixFrame {
 
   /** Resolve a portable reference through this frame's wrapper. */
   localUrl(reference: string): string | null;
+  /** Open a picker Xite from a user gesture and talk over a scoped local port. */
+  openPicker(address: string): MessagePort;
 
   // CoffeeScript backward-compat properties
   waiting_cb: Record<number, any>;
