@@ -974,16 +974,18 @@ SOFTWARE.
       if (node.matches?.(selector)) attach(node);
       node.querySelectorAll?.(selector).forEach(attach);
     }
+    function scanAdded(record) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1 && root.contains(node)) scan(node);
+      }
+    }
     const observer = new MutationObserver(records => {
       for (const editor of installed) {
         if (!editor.isConnected || !root.contains(editor)) clear(editor);
         else editors.get(editor).mount();
       }
-      if (selector) {
-        for (const record of records) for (const node of record.addedNodes) {
-          if (node.nodeType === 1 && root.contains(node)) scan(node);
-        }
-      } else attach(root);
+      if (selector) records.forEach(scanAdded);
+      else attach(root);
     });
     observer.observe(root.ownerDocument || root, {childList: true, subtree: true});
     if (selector) scan(root);
