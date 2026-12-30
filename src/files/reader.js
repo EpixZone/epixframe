@@ -1,4 +1,5 @@
 import { localObjects, MediaTransfer } from "./transfer.js";
+import { thumbnailInfo, checkJpeg } from "./thumbnail.js";
 
 // The reader accepts signed public slots and digest-pinned Xite assets.
 // Lockr links resolve either a named public file or legacy numbered objects.
@@ -130,9 +131,13 @@ function selected(catalog, id, limit = 100_000) {
   check(typeof object === "string" && fileId.test(object));
   const type = mediaType(entry);
   check(type, "No inline preview for this format. Open the file in Lockr.");
+  const details = {name: entry.name, size: entry.size, type};
+  const thumbnail = thumbnailInfo(entry, type);
+  if (thumbnail) details.thumbnail = thumbnail;
   if (Object.hasOwn(entry, "layout")) {
     check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
-    const details = {name: entry.name, size: entry.size, type, layout: entry.layout, sha512: entry.sha512};
+    details.layout = entry.layout;
+    details.sha512 = entry.sha512;
     if (entry.layout === 4) return {...details, object};
     const dot = entry.name.lastIndexOf(".");
     check(entry.layout === 3 && !Object.hasOwn(entry, "object") && dot > 0 &&
@@ -140,7 +145,7 @@ function selected(catalog, id, limit = 100_000) {
     return {...details, folder: entry.folder};
   }
   check(Math.ceil(entry.size / MiB) <= legacyParts);
-  return { name: entry.name, size: entry.size, object, type };
+  return {...details, object};
 }
 
 function segment(name) {
@@ -154,10 +159,12 @@ function segment(name) {
 
 // Build the path only from signed folder IDs and single names. The root
 // must delegate this exact directory to its own child manifest.
+function objectPath(root, id) {
+  return directChild(root, "data/public/objects/" + id.slice(0, 2) + "/", id + ".bin");
+}
+
 function publicPath(root, folders, entry) {
-  if (entry.layout === 4) {
-    return directChild(root, "data/public/objects/" + entry.object.slice(0, 2) + "/", entry.object + ".bin");
-  }
+  if (entry.layout === 4) return objectPath(root, entry.object);
   check(Array.isArray(folders) && folders.length <= 100_000);
   const index = new Map();
   for (const folder of folders) {
@@ -195,7 +202,7 @@ async function verifyPage({filename, manifest, pageHash, address}, details, requ
   const bytes = new TextEncoder().encode(raw);
   check(bytes.length <= limit && await digest(bytes) === pageHash, "Folder changed. Reopen the preview.");
   const page = JSON.parse(raw);
-  check(page?.address === address && page.inner_path === manifest);
+  check(page?.address === address && page.inner_path === manifest && !page.files?.[filename]);
   const entry = declaration(page.files_optional?.[filename]);
   check(entry.size === details.size && entry.sha512 === details.sha512);
 }
@@ -395,9 +402,7 @@ function currentInfo(frame) {
   return pendingInfo.get(frame);
 }
 
-export async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
-  const link = parseFile(links, href);
-  check(link, "Invalid shared file link.");
+async function access(link, frame, signal, localOnly) {
   signal.throwIfAborted();
 
   if (localOnly) {
@@ -415,6 +420,14 @@ export async function openFile(links, frame, href, signal, localOnly, onMedia, o
     signal.throwIfAborted();
     return result;
   }
+  return request;
+}
+
+export async function openFile(links, frame, href, signal, localOnly, onMedia, onDetails) {
+  const link = parseFile(links, href);
+  check(link, "Invalid shared file link.");
+  const request = await access(link, frame, signal, localOnly);
+  signal.throwIfAborted();
   const file = link.directory
     ? await openSlot(link, href, frame, signal, localOnly, onMedia, request)
     : await openManifest(link, request, signal, localOnly, onMedia, onDetails);
@@ -475,17 +488,15 @@ async function openPinnedAsset(root, link, request, signal, localOnly, onMedia) 
   return buffered(link.filename, bytes, signal, transfer, downloads);
 }
 
-async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
+async function manifest(link, request, localOnly) {
   const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
   check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
   const root = JSON.parse(raw);
   check(root?.address === link.address);
-  if (link.watch) {
-    const details = await watchAsset(root, link.watch, request, localOnly);
-    if (onDetails?.(details) === false) return null;
-    return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
-  }
-  if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
+  return root;
+}
+
+async function lockrFile(root, link, request, signal, localOnly) {
   const info = declaration(root.files?.[catalogPath], 8 * MiB);
   const catalog = await verified(request, catalogPath, info, false, localOnly);
   signal.throwIfAborted();
@@ -494,6 +505,37 @@ async function openManifest(link, request, signal, localOnly, onMedia, onDetails
     ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
     : selected(catalog, link.id);
   const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
+  return {details, target};
+}
+
+// A thumbnail is always a separate optional object. Never enter the
+// original file reader, even if the thumbnail is missing or malformed.
+export async function openThumbnail(links, frame, href, signal) {
+  const link = parseFile(links, href);
+  check(link?.id, "Expected a Lockr file link.");
+  const request = await access(link, frame, signal, false);
+  const root = await manifest(link, request, false);
+  const {details, target} = await lockrFile(root, link, request, signal, false);
+  const info = details.thumbnail;
+  check(info, "No public thumbnail is available.");
+  const preview = objectPath(root, info.id);
+  check(preview.path !== target?.path);
+  await verifyPage(preview, info, request, false);
+  const bytes = await verified(request, preview.path, info, true, false);
+  signal.throwIfAborted();
+  checkJpeg(bytes);
+  return {blob: new Blob([bytes], {type: "image/jpeg"}), sha512: info.sha512};
+}
+
+async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
+  const root = await manifest(link, request, localOnly);
+  if (link.watch) {
+    const details = await watchAsset(root, link.watch, request, localOnly);
+    if (onDetails?.(details) === false) return null;
+    return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
+  }
+  if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
+  const {details, target} = await lockrFile(root, link, request, signal, localOnly);
   // A card can switch to Download without even looking up local chunks.
   if (onDetails?.(details) === false) return null;
   if (target) return publicReader(details, target, request, signal, localOnly, onMedia);

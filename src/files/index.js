@@ -1,4 +1,4 @@
-import { openFile, parseFile, passwordShare } from "./reader.js";
+import { openFile, openThumbnail, parseFile, passwordShare } from "./reader.js";
 import { createAttachments } from "./attachments.js";
 import { createViewer } from "./viewer.js";
 
@@ -34,6 +34,9 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
     },
     openLocal(href, signal = new AbortController().signal) {
       return openFile(links, getFrame(), href, signal, true);
+    },
+    thumbnail(href, signal = new AbortController().signal) {
+      return openThumbnail(links, getFrame(), href, signal);
     },
     open(href, signal = new AbortController().signal) {
       return openFile(links, getFrame(), href, signal, false);

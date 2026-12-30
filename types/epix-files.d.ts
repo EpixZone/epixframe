@@ -72,6 +72,8 @@ export interface FileClient {
   cancelAttachments(container: Document | HTMLElement): void;
   /** Use an existing grant and local files only. Missing files reject without a prompt. */
   openLocal(href: string, signal?: AbortSignal): Promise<FileReader>;
+  /** Explicitly request the separate signed JPEG for a public Lockr image or video. */
+  thumbnail(href: string, signal?: AbortSignal): Promise<{blob: Blob; sha512: string}>;
   /** May prompt for permission to read the source Xite. */
   open(href: string, signal?: AbortSignal): Promise<FileReader>;
   mount(body: Element, options?: {manualPictures?: boolean}): void;

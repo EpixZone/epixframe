@@ -65,11 +65,14 @@ function sourceDetails(file, frame) {
     show(false);
     more.focus({preventScroll: true});
   });
-  return {options, name, hide: () => show(false)};
+  return {options, menu, name, hide: () => show(false)};
 }
 
 function describe(view, file, filenameHint) {
   view.kind = file.id && !file.name && filenameHint ? fileKind({name: filenameHint}) : fileKind(file);
+  // Before a grant the card may only have an opaque ID. Never look up
+  // metadata just to decide whether to offer the menu action.
+  view.canThumbnail = file.id ? ["file", "image", "video"].includes(view.kind) : !!file.thumbnail;
   view.type.replaceChildren(fileIcon(view.kind));
   const name = file.name || file.filename;
   if (name) {
@@ -82,6 +85,14 @@ function reset(view) {
   view.viewer.replaceChildren();
   view.source.hide();
   view.downloads = null;
+  view.poster = null;
+  view.loadingThumbnail = false;
+  if (view.canThumbnail) {
+    view.thumbnail.textContent = "Show thumbnail";
+    view.source.menu.append(view.thumbnail);
+  } else {
+    view.thumbnail?.remove();
+  }
   view.button.setAttribute("aria-expanded", "false");
   const archive = view.kind === "archive";
   const label = archive ? "Download" : "Show";
@@ -92,12 +103,19 @@ function reset(view) {
 }
 
 function expand(view) {
+  view.thumbnail?.remove();
   let action = view.kind === "archive" ? "Cancel download" : "Close preview";
   if (view.downloads?.length) action = "Close preview and remove local download";
   view.button.setAttribute("aria-expanded", "true");
   view.button.setAttribute("aria-label", action);
   view.button.title = action;
   view.button.textContent = "";
+}
+
+function imageUrl(blob, signal) {
+  const url = URL.createObjectURL(blob);
+  signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once: true});
+  return url;
 }
 
 // The node owns confirmation and checks the signed revision again. Never
@@ -193,6 +211,11 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     const viewer = element("span", "lockr-viewer");
     panel.append(header, status, viewer);
     const view = {panel, type, title, button, status, viewer, href, source, custom, address: file.address};
+    if (file.id) {
+      view.thumbnail = element("button", "lockr-thumbnail-toggle");
+      view.thumbnail.type = "button";
+      view.thumbnail.addEventListener("click", () => toggleThumbnail(view));
+    }
     // A Markdown link title can suggest the initial icon and action. The
     // signed catalog still decides what a click can display or download.
     describe(view, file, filenameHint);
@@ -235,6 +258,7 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     if (!view.panel.isConnected || view.button.disabled) return;
     const expanded = view.button.getAttribute("aria-expanded") === "true";
     const downloads = view.downloads;
+    const poster = view.poster;
     stop(view);
     view.source.hide();
     // Only the explicit close button requests removal. Navigation, errors,
@@ -245,10 +269,43 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     }
     if (manual) stop(manual);
     manual = view;
-    void open(view, false);
+    void open(view, false, poster);
   }
 
-  async function open(view, localOnly) {
+  async function toggleThumbnail(view) {
+    if (!view.panel.isConnected || view.button.getAttribute("aria-expanded") === "true") return;
+    unwatch(view);
+    const hide = view.loadingThumbnail || view.poster;
+    stop(view);
+    view.source.hide();
+    view.button.focus({preventScroll: true});
+    if (hide) return;
+    const signal = start(view);
+    view.loadingThumbnail = true;
+    view.thumbnail.textContent = "Cancel thumbnail";
+    view.status.textContent = "Loading thumbnail…";
+    try {
+      const poster = await files.thumbnail(view.href, signal);
+      signal.throwIfAborted();
+      const image = element("img", "lockr-thumbnail");
+      image.alt = "Thumbnail of " + view.title.textContent;
+      image.src = imageUrl(poster.blob, signal);
+      await image.decode();
+      signal.throwIfAborted();
+      view.viewer.replaceChildren(image);
+      view.status.textContent = "";
+      view.poster = poster;
+      view.loadingThumbnail = false;
+      view.thumbnail.textContent = "Hide thumbnail";
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof EncryptedFile) view.canThumbnail = false;
+      stop(view);
+      view.status.textContent = "No public thumbnail is available. You can still open the file.";
+    }
+  }
+
+  async function open(view, localOnly, poster) {
     const signal = start(view);
     const downloading = !localOnly && view.kind === "archive";
     if (!localOnly) {
@@ -257,6 +314,7 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
     }
     function fail(error) {
       if (signal.aborted) return;
+      if (error instanceof EncryptedFile) view.canThumbnail = false;
       stop(view);
       // Missing bytes, a revoked grant or a missing viewer leave the ordinary
       // preview action in place. Only a user action may prompt or download.
@@ -276,10 +334,12 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
         expand(view);
         view.status.textContent = "";
         player = mountPlayback(view.viewer, type, transfer);
+        if (poster && type.startsWith("video/")) player.poster = imageUrl(poster.blob, signal);
       }, details => {
         // Opaque Lockr links reveal their type only after catalog verification.
         // An explicit Download is required even when all bytes are cached.
         describe(view, details);
+        if (poster?.sha512 !== details.thumbnail?.sha512) poster = null;
         return downloading === (view.kind === "archive");
       });
       signal.throwIfAborted();

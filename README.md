@@ -296,6 +296,12 @@ through the browser. For a Lockr ID, a filename in the Markdown link title
 can suggest an icon before access is granted. The signed catalog determines
 the file type. Opening the page never saves an archive.
 
+Choose **…** then **Show thumbnail** to request a small JPEG for a public
+Lockr image or video. This can prompt for access. It fetches only the
+signed metadata and separate thumbnail. **Show** still works if there
+is no thumbnail. The video player reuses a requested thumbnail as its
+poster while the signed digest matches. Encrypted files stay in Lockr.
+
 Choose **…** then **Open source lockr** to open that file in the owner's
 Lockr. A personal Lockr is an independent clone of the template. Only the
 owner sees file management controls. For ordinary signed paths and user
@@ -326,6 +332,13 @@ asset the player uses the node's chunk map.
 Use `await files.openLocal(href, signal)` for the same local checks in a
 custom renderer. Missing grants or files reject the call. Lockr readers
 check chunk presence up front and verify each range as it is read.
+
+For a custom thumbnail button, call `await files.thumbnail(href, signal)`
+on click. It returns `{blob, sha512}` and rejects missing or invalid previews.
+Revoke any object URL you create when the image is removed. The reader
+checks the catalog's thumbnail ID, the signed optional page, size and
+digest, and accepts only JPEGs up to 48 KiB and 480 × 480 pixels without
+APP or comment metadata.
 
 - Named public Lockr files and public objects use pinned, verified ranges.
   Their sizes and offsets must be positive, exact JavaScript integers

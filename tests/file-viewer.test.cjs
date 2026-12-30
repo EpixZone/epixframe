@@ -677,3 +677,120 @@ test('password shares navigate to Lockr and never turn into inline read requests
   }
   assert.deepEqual(calls, []);
 });
+
+// A 2 × 1 canvas JPEG with the encoder's APP markers removed.
+const jpeg = Buffer.from(
+  '/9j/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/' +
+  '2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/' +
+  'wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAA' +
+  'AAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJVAA//Z', 'base64');
+
+function thumbnailFixture(options, bytes = jpeg) {
+  const f = namedFixture(options);
+  const id = '42' + 'a'.repeat(30);
+  const info = {id, size: bytes.length, sha512: createHash('sha512').update(bytes).digest('hex').slice(0, 64)};
+  const directory = 'data/public/objects/42/';
+  const filename = id + '.bin';
+  const page = directory + 'content.json';
+  const preview = directory + filename;
+  function update(changes) {
+    Object.assign(f.entry, changes);
+    f.declare(f.folder, {files: [f.entry]});
+  }
+  update({thumbnail: info});
+  f.pin(page, {[filename]: {size: info.size, sha512: info.sha512}});
+  f.storage.set(preview, bytes.toString('base64'));
+  const cmd = f.frame.cmd;
+  f.frame.cmd = async (command, args) => {
+    const path = args?.inner_path?.slice(('cors-' + address + '/').length);
+    if (path !== preview && path !== page) return cmd(command, args);
+    f.calls.push([command, path]);
+    if (path === preview) assert.equal(args.max_bytes, bytes.length);
+    if (command === 'fileNeed') return 'ok';
+    assert.equal(command, 'fileGet');
+    assert.equal(args.required, false);
+    if (path === preview) assert.equal(args.format, 'base64');
+    return f.storage.get(path);
+  };
+  return {...f, update, thumbnail: info, preview, page, filename};
+}
+
+test('normal local and explicit opens never request thumbnail bytes or the thumbnail page', async () => {
+  const f = thumbnailFixture();
+  f.info.is_downloaded = true;
+  for (const open of [f.files.openLocal, f.files.open]) {
+    const file = await open(f.ref);
+    assert.deepEqual([...await file.read(0, data.length)], [...data]);
+  }
+  assert.ok(!f.calls.some(([, path]) => path === f.preview || path === f.page));
+});
+
+test('requested thumbnails fetch one pinned optional JPEG, never any part of the original', async () => {
+  for (const layout of [3, 4, 1]) {
+    const f = thumbnailFixture(layout === 4 ? {name: 'Movie.mp4', object: 'c'.repeat(32), size: 2 ** 40} : {});
+    if (layout === 1) f.update({layout: undefined, sha512: undefined});
+    const result = await f.files.thumbnail(f.ref);
+    assert.equal(result.blob.type, 'image/jpeg');
+    assert.equal(result.sha512, f.thumbnail.sha512);
+    assert.deepEqual(Buffer.from(await result.blob.arrayBuffer()), jpeg);
+    assert.deepEqual(f.calls.slice(-4), [['fileNeed', f.page], ['fileGet', f.page],
+      ['fileNeed', f.preview], ['fileGet', f.preview]]);
+    assert.ok(f.calls.every(([, path]) => ['content.json', f.catalog, f.lookup, f.folder, f.page, f.preview].includes(path)));
+  }
+});
+
+test('thumbnails respect access denial and never resolve password links, assets or private entries', async () => {
+  const f = fixture('denied');
+  const href = 'epix://' + address + '/?file=' + '1'.repeat(32);
+  for (const url of [href + '&share=v1.' + 'A'.repeat(118), asset, slot, 'epix://' + address + '/?Watch/sunset']) {
+    await assert.rejects(f.files.thumbnail(url), /Lockr file/);
+  }
+  assert.deepEqual(f.calls, []);
+  await assert.rejects(f.files.thumbnail(href), /not granted/);
+  assert.deepEqual(f.calls, [['corsPermission', [address]]]);
+  for (const patch of [{envelope: null}, {sealed: {}}, {name: 'clip.mp3'}, {name: 'details.pdf'}]) {
+    const file = thumbnailFixture();
+    file.update(patch);
+    await assert.rejects(file.files.thumbnail(file.ref), /encrypted|No public thumbnail/);
+    assert.ok(!file.calls.some(([, path]) => path.startsWith('data/public/')));
+  }
+});
+
+test('missing or malformed thumbnail pointers leave the original usable', async () => {
+  const f = thumbnailFixture({object: 'c'.repeat(32)});
+  for (const patch of [null, {id: f.entry.object}, {id: f.entry.id}, {id: '../elsewhere'}, {id: 'A'.repeat(32)},
+    {path: f.path}, {size: 0}, {size: 1.5}, {size: 49153}, {sha512: 'X'.repeat(64)}]) {
+    f.update({thumbnail: patch && {...f.thumbnail, ...patch}});
+    await assert.rejects(f.files.thumbnail(f.ref), /No public thumbnail/);
+    assert.equal((await f.files.open(f.ref)).size, data.length);
+  }
+  assert.ok(!f.calls.some(([, path]) => path === f.preview || path === f.page));
+});
+
+test('thumbnail reads require the correct parent pin, filename, optional declaration and digest', async () => {
+  const f = thumbnailFixture();
+  const {size, sha512} = f.thumbnail;
+  const optional = {[f.filename]: {size, sha512}};
+  f.root.includes[f.page].page_sha512 = '0'.repeat(64);
+  await assert.rejects(f.files.thumbnail(f.ref), /changed/);
+  for (const declaration of [{}, {[f.filename]: {size: size + 1, sha512}}, {[f.filename]: {size, sha512: '1'.repeat(64)}}]) {
+    f.pin(f.page, declaration);
+    await assert.rejects(f.files.thumbnail(f.ref), /invalid/);
+  }
+  f.pin(f.page, optional, {files: optional});
+  await assert.rejects(f.files.thumbnail(f.ref), /invalid/);
+  assert.ok(!f.calls.some(([, path]) => path === f.preview));
+  f.pin(f.page, optional);
+  f.storage.set(f.preview, Buffer.alloc(size).toString('base64'));
+  await assert.rejects(f.files.thumbnail(f.ref), /changed/);
+});
+
+test('a valid signature never authorizes oversize JPEG dimensions, metadata or non-JPEG data', async () => {
+  const wide = Buffer.from(jpeg);
+  wide.writeUInt16BE(481, wide.indexOf(Buffer.from([255, 192])) + 7);
+  const metadata = marker => Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, marker, 0, 3, 0]), jpeg.subarray(2)]);
+  for (const bytes of [wide, metadata(0xe1), metadata(0xfe), jpeg.subarray(0, -2), Buffer.from('<svg/>')]) {
+    const f = thumbnailFixture({}, bytes);
+    await assert.rejects(f.files.thumbnail(f.ref), /Invalid JPEG/);
+  }
+});

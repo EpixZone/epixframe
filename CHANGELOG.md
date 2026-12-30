@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read public image thumbnails and video posters on request via
+  `files.thumbnail` or **Show thumbnail**. Verify the optional image
+  separately and reuse it as a video poster when playing the same file.
+
 - Add `openPicker` for a local, user-initiated connection to a picker Xite.
   Use `installAttachments` to choose files in Lockr or upload pasted and
   dropped files to an approved folder. Track pending drafts and cancellation.
