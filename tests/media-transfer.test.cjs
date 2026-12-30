@@ -323,3 +323,25 @@ test('diagnostics distinguish access, codec, unavailable ranges and integrity wi
   assert.match(diagnosis('Signed file changed'), /verified/);
   assert.doesNotMatch(diagnosis({message: 'peer 127.0.0.1:1133 failed'}), /127|1133/);
 });
+
+test('the standalone player exports the shared transport and counts sealed object overhead only for peer reports', async () => {
+  const {MediaTransfer, mountPlayback, switchTransfer, attach} = require('../dist/epix-playback.js');
+  for (const fn of [mountPlayback, switchTransfer, attach]) assert.equal(typeof fn, 'function');
+  const {peerRows} = await diagnostics;
+  const track = new MediaTransfer({
+    size: MiB + 10, path: prefix, objects: ['h', '.'], objectOverhead: 40,
+    signal: new AbortController().signal,
+    async request(cmd, {inner_path, offset}) {
+      assert.equal(cmd, 'fileTransferStats');
+      assert.equal(inner_path, prefix + '1.bin');
+      assert.equal(offset, 1);
+      return {peers: [{availability: {size: 50, have: 50, age: 1, map: 'h'}}]};
+    }
+  });
+  await track.sample(() => MiB + 1);
+  const view = track.snapshot(MiB + 1);
+  assert.equal(view.size, MiB + 10);
+  assert.equal(view.have, MiB);
+  assert.equal(view.chunkSize, 50);
+  assert.match(peerRows(view)[0].label, /100% of chunk 2/);
+});

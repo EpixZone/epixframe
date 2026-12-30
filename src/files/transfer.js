@@ -23,10 +23,11 @@ export class MediaTransfer {
   delivered = 0;
   reads = 0;
 
-  constructor({size, path, objects, request, signal}) {
+  constructor({size, path, objects, objectOverhead = 0, request, signal}) {
     this.size = size;
     this.path = path;
     this.objects = objects;
+    this.objectOverhead = objectOverhead;
     this.request = request;
     this.signal = signal;
     this.pending = new Map();
@@ -132,7 +133,8 @@ export class MediaTransfer {
       return this.pending.has(i) ? "q" : ".";
     }).join("");
     // The node reports a peer's inventory for just the requested object.
-    const chunkSize = Math.min(MiB, this.size - index * MiB);
+    // A sealed object includes its own nonce and authentication tag.
+    const chunkSize = Math.min(MiB, this.size - index * MiB) + this.objectOverhead;
     return {...common, map, have, ahead, groups: map.length, chunkSize};
   }
 }

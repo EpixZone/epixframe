@@ -418,9 +418,16 @@ before selection. A custom `openLocal` reader stays local even when
 switching. The embedded card allows an explicit selection to request
 the selected file under the existing grant.
 
-A Xite with its own media reader can use the standalone
-`dist/epix-playback.js` helper. After setting the player's local
-`src`, call `EpixPlayback.attach` with the
+A Xite with its own verified range reader can load `dist/epix-playback.js`
+and `extras/epix-files.css`. Create an `EpixPlayback.MediaTransfer` for the
+current file and pass it to `EpixPlayback.mountPlayback(container, type, transfer)`.
+It returns the audio or video element with the Epix controls and transfer
+panel attached. Report requested ranges with `begin` and completed reads
+with `served`. Call `verified` only for fully verified objects.
+Use `EpixPlayback.switchTransfer(player, file.transfer)` in `onSource`
+to follow quality changes. An omitted transfer restores the original.
+
+After setting the player's local `src`, call `EpixPlayback.attach` with the
 [playback options](types/epix-playback.d.ts). Supply local worker or
 object URLs from a verified reader. Pass asynchronous original read
 failures to the returned `fail` callback. Abort the session when closing
