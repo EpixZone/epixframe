@@ -27,11 +27,27 @@ export type FileReference =
   | {address: string; watch: string}
   | {address: string; id: string};
 
+export interface PlaybackChoices {
+  captions: {
+    label: string;
+    lang: string;
+    read(signal?: AbortSignal): Promise<Uint8Array>;
+  }[];
+  sources: {
+    label: string;
+    type: string;
+    size: number;
+    open(signal?: AbortSignal): Promise<FileReader>;
+  }[];
+}
+
 export interface FileReader {
   name: string;
   type: string;
   size: number;
   signal: AbortSignal;
+  /** Optional, verified references. Accessing the list does not load its files. */
+  playback?: PlaybackChoices;
   /** End is exclusive. Streaming ranges may span at most 1 MiB. */
   read(start: number, end: number): Promise<Uint8Array>;
 }

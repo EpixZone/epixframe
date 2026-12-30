@@ -5,6 +5,10 @@ const banner = '/*! Playback adapted from DeFlix EpixPlayer.\n' + license.trim()
 
 export default [
   {
+    input: 'src/files/choices.js',
+    output: { file: 'dist/epix-playback.js', format: 'umd', name: 'EpixPlayback', exports: 'named' }
+  },
+  {
     input: 'src/files/save.js',
     output: { file: 'dist/epix-save.js', format: 'umd', name: 'EpixSave', exports: 'named' }
   },

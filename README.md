@@ -372,7 +372,11 @@ pages totaling 8 MiB and requires one matching ID.
   "video": [{
     "video_id": "movie-id",
     "title": "Sunset",
-    "sources": [{"src": "video/sunset.mp4", "type": "video/mp4"}]
+    "sources": [
+      {"src": "video/sunset.mp4", "type": "video/mp4"},
+      {"src": "video/sunset-low.webm", "type": "video/webm", "label": "480p"}
+    ],
+    "captions": [{"src": "captions/sunset.en.vtt", "lang": "en", "label": "English"}]
   }]
 }
 ```
@@ -382,6 +386,52 @@ signed `files_optional`. Browser playback uses the signed revision for
 that session. Reopening a Watch link follows catalog updates. Use a
 digest-pinned asset URL for a fixed revision. The embedding Xite never
 loads scripts from the video publisher.
+
+#### Subtitles and video quality
+
+The first source plays as **Original**. The publisher can provide up to
+eight alternate encodes of the same timeline and eight WebVTT tracks.
+Choose **Video quality** to change versions at the current time, keeping
+the playback speed and play or pause state. If an alternate fails, the
+player keeps or restores the original. Choose **Subtitles** to load a
+language or **Off** to remove it. Controls appear only for valid choices.
+The player never transcodes video.
+
+For Watch links, put every track in the same root's signed
+`files_optional`. Give each video a `b3` pin for remote streaming.
+Keep paths relative to the Xite. Use distinct labels up to 40 characters
+and a subtitle language code such as `en` or `fr-CA`. Use UTF-8 `.vtt`
+files up to 1 MiB with timed cues and no stylesheet blocks. EpixFiles
+checks the complete subtitle against its signed digest before handing it
+to the browser as a local text track.
+
+Public Lockr videos can instead declare `playback.captions` and
+`playback.sources` in the signed folder. Reference another public file
+in that folder by its `id` and `sha512`, with a `label` and, for
+subtitles, `lang`. Include only alternatives in `playback.sources`.
+Encrypted files and stale references are excluded.
+
+The file reader exposes these choices as `reader.playback`. Call
+`captions[i].read(signal)` for verified WebVTT bytes or
+`sources[i].open(signal)` for another range reader. No extra file loads
+before selection. A custom `openLocal` reader stays local even when
+switching. The embedded card allows an explicit selection to request
+the selected file under the existing grant.
+
+A Xite with its own media reader can use the standalone
+`dist/epix-playback.js` helper. After setting the player's local
+`src`, call `EpixPlayback.attach` with the
+[playback options](types/epix-playback.d.ts). Supply local worker or
+object URLs from a verified reader. Pass asynchronous original read
+failures to the returned `fail` callback. Abort the session when closing
+to release tracks, temporary URLs and alternate readers.
+
+**Transfer details** shows peer coverage for the sampled range of the
+selected version. The player treats reports aged 90 seconds or more as
+unknown. A partial cell cannot confirm a gap. When playback stalls, check
+the message for missing ranges, connectivity, unsupported codecs or a
+denied grant. An availability report never grants access or downloads
+a file.
 
 #### Saving files
 
@@ -752,6 +802,11 @@ Commit the rebuilt `dist/` files with every source change: xites vendor them
 directly. Pull requests rebuild and compare the distributions, then run
 the tests against both the readable and minified builds. To test the
 minified build locally, run `EPIXFRAME_BUILD=epixframe.min.js npm test`.
+
+To exercise the media controls with synthetic silent videos in Chromium,
+run `EPIX_BROWSER_TEST_TOOLS=/path/to/node_modules node tests/playback.browser.cjs`
+with Playwright and Chromium installed. This checks both service worker
+streaming and the small-file fallback.
 
 [SonarQube Cloud](https://sonarcloud.io/dashboard?id=EpixZone_epixframe)
 automatically analyzes changes to `src/` and `tests/` on pull requests

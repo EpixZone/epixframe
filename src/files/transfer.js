@@ -45,8 +45,9 @@ export class MediaTransfer {
     this.changed();
   }
 
-  begin(index) {
+  begin(index, offset) {
     this.loading = index;
+    this.requested = offset;
     this.changed();
   }
 
@@ -75,7 +76,10 @@ export class MediaTransfer {
   }
 
   target(offset) {
-    if (!this.objects) return {index: 0, path: this.path, offset};
+    if (!this.objects) {
+      const cursor = this.loading === undefined ? offset : this.requested ?? offset;
+      return {index: 0, path: this.path, offset: cursor};
+    }
     const index = this.loading ?? Math.floor(offset / MiB);
     const length = Math.min(MiB, this.size - index * MiB);
     return {index, path: this.path + index + ".bin", offset: Math.max(0, Math.min(length - 1, offset - index * MiB))};
@@ -91,6 +95,7 @@ export class MediaTransfer {
       const result = await this.request("fileTransferStats", {inner_path: target.path, offset: target.offset});
       if (!this.signal.aborted && target.index === this.target(offset()).index) {
         this.sampledIndex = target.index;
+        this.sampledOffset = target.offset;
         this.stats = result && typeof result === "object" ? result : null;
       }
     } catch {
@@ -103,7 +108,7 @@ export class MediaTransfer {
   snapshot(offset) {
     const index = this.target(offset).index;
     const stats = this.sampledIndex === index ? this.stats : null;
-    const common = {stats, index, size: this.size, complete: this.complete};
+    const common = {stats, index, size: this.size, complete: this.complete, sampledOffset: this.sampledOffset};
     if (!this.objects) {
       const raw = reportedMap(stats);
       const fallback = this.loading === 0 ? "d" : ".";

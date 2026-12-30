@@ -257,3 +257,69 @@ test('a first paused video seek waits for progress, honors the latest target and
   other.dispatchEvent(new Event('progress'));
   assert.equal(other.currentTime, 0);
 });
+
+test('telemetry distinguishes a missing middle range from unknown and complementary peer reports', async () => {
+  const {health, coverage, peerRows} = await diagnostics;
+  const size = 3 * 16384;
+  const peer = (map, age = 1) => ({availability:{size, have: 16384, age, map}});
+  const snapshot = {size, ahead: 0, sampledOffset: 16385, stats: {have_ahead: 0, peers: [peer('h..'), peer('..h')]}};
+  const player = {duration: 30, currentTime: 10, playbackRate: 1, buffered: {length: 0}};
+  assert.equal(coverage(snapshot), 'No coverage reported');
+  assert.match(health(snapshot, player).note, /requested range/);
+  snapshot.stats.peers.push(peer('.p.'));
+  assert.equal(coverage(snapshot), 'Uncertain');
+  snapshot.stats.peers.push(peer('.h.'));
+  assert.equal(coverage(snapshot), 'Reported available');
+  assert.doesNotMatch(health(snapshot, player).note, /requested range/);
+  snapshot.stats.peers = [peer('.h.', 90)];
+  assert.equal(coverage(snapshot), 'Unknown');
+  assert.equal(peerRows(snapshot)[0].label, 'Peer 1 · Availability unknown');
+  snapshot.stats.peers = [];
+  snapshot.stats.peers_known = 0;
+  assert.match(health(snapshot, player).note, /No peers found/);
+  snapshot.stats.peers_known = 6;
+  snapshot.stats.session = {connected:0, dialed:2, age:4};
+  assert.match(health(snapshot, player).note, /could not connect/);
+  snapshot.complete = true;
+  assert.match(health(snapshot, player).note, /offline/);
+});
+
+test('active range sampling follows byte requests instead of estimated time until data arrives', async () => {
+  const {MediaTransfer} = await transfer;
+  const target = 64 * MiB;
+  const calls = [];
+  const track = new MediaTransfer({
+    path: 'movie.mp4', size: target + 3, signal: new AbortController().signal,
+    request: async (_, {offset}) => { calls.push(offset); return {}; }
+  });
+  track.begin(0, target);
+  await track.sample(() => 10);
+  assert.equal(track.snapshot(11).sampledOffset, target);
+  track.served(target, target + 3);
+  await track.sample(() => 11);
+  assert.deepEqual(calls, [target, 11]);
+});
+
+test('WebVTT tracks are bounded, well-formed UTF-8 with timed cues and no styles', () => {
+  const {validateVtt} = require('../dist/epix-playback.js');
+  const valid = 'WEBVTT\n\n1\n00:00.100 --> 01:00:02.500 align:center\nA cue\n';
+  assert.equal(validateVtt(Buffer.from(valid)), true);
+  assert.equal(validateVtt(Buffer.from('\ufeff' + valid.replaceAll('\n', '\r\n'))), true);
+  for (const track of ['WEBVTT', 'WEBVTT\n\nNOTE\n00:00.000 --> 00:01.000\nno', valid.replace('WEBVTT','WEBVTTinvalid'),
+    valid.replace('01:00:02.500','00:00.100'), valid.replace('00:00.100','00:60.100'), valid.replace('A cue',''),
+    valid + '\0', valid + '\nSTYLE\n::cue { color: red }', valid + 'x'.repeat(MiB)]) {
+    assert.equal(validateVtt(Buffer.from(track)), false);
+  }
+  assert.equal(validateVtt(Buffer.concat([Buffer.from(valid), Buffer.of(255)])), false);
+  assert.equal(validateVtt(null), false);
+});
+
+test('diagnostics distinguish access, codec, unavailable ranges and integrity without raw errors', () => {
+  const {diagnosis} = require('../dist/epix-playback.js');
+  assert.match(diagnosis({code: 4}), /decode/);
+  assert.match(diagnosis({name: 'NotSupportedError'}), /decode/);
+  assert.match(diagnosis(new Error('Range unavailable')), /peer coverage/);
+  assert.match(diagnosis(new Error('Permission denied: file.webm')), /not granted/);
+  assert.match(diagnosis('Signed file changed'), /verified/);
+  assert.doesNotMatch(diagnosis({message: 'peer 127.0.0.1:1133 failed'}), /127|1133/);
+});

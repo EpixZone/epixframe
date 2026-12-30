@@ -1,4 +1,6 @@
 import { openPdf } from "./pdf.js";
+import { attach } from "./choices.js";
+import { switchTransfer } from "./playback.js";
 
 // Install only for isolated Xite origins and only on a requested preview.
 const script = globalThis.location?.href && new URL("./lockr-worker.js", location.href);
@@ -110,6 +112,34 @@ async function source(reader, player, fail, validAddress) {
   return new URL(".epix-preview/" + token, location.href).href;
 }
 
+function playback(reader, player, container, validAddress, onError) {
+  const options = document.createElement("span");
+  options.className = "ep-track-options";
+  const notice = document.createElement("span");
+  notice.className = "ep-track-notice";
+  notice.setAttribute("role", "status");
+  if (reader.playback) {
+    const shell = container.querySelector(".epix-playback");
+    shell.append(options, notice);
+  }
+  const sources = reader.playback?.sources.map(choice => ({
+    label: choice.label,
+    async open(signal, fail) {
+      if (!player.canPlayType(choice.type)) throw new Error("Unsupported codec");
+      let transfer;
+      const file = await choice.open(signal, (_, monitor) => { transfer = monitor; });
+      const src = await source(file, player, fail, validAddress);
+      return {src, transfer};
+    }
+  }));
+  return attach({
+    player, container: options, signal: reader.signal, captions: reader.playback?.captions, sources,
+    onSource: file => switchTransfer(player, file.transfer),
+    onStatus: text => { notice.textContent = text; },
+    onError
+  });
+}
+
 export async function showFile(reader, container, status, fail, {pdfViewer, validAddress, frame, media}) {
   if (reader.type === "application/pdf") {
     return openPdf(container, reader, status, fail, pdfViewer, frame);
@@ -117,8 +147,8 @@ export async function showFile(reader, container, status, fail, {pdfViewer, vali
   const image = reader.type.startsWith("image/");
   const player = media || document.createElement("img");
   player.className = "lockr-media";
-  player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
   if (image) {
+    player.onerror = () => fail(new Error("Cannot preview this file. Check the format or try again."));
     player.alt = reader.name;
     player.onload = () => { status.textContent = ""; };
   } else {
@@ -132,7 +162,10 @@ export async function showFile(reader, container, status, fail, {pdfViewer, vali
     player.removeAttribute("src");
     if (!image) player.load();
   }, { once: true });
-  const url = await source(reader, player, fail, validAddress);
+  let session;
+  const report = error => (session?.fail ?? fail)(error);
+  const url = await source(reader, player, report, validAddress);
   reader.signal.throwIfAborted();
   player.src = url;
+  if (!image) session = playback(reader, player, container, validAddress, fail);
 }

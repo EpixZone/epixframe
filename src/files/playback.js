@@ -144,6 +144,12 @@ function setSummary(ui, snapshot, state, player) {
   ui.strip.title = title + " " + bytes(snapshot.have) + " / " + bytes(snapshot.size);
 }
 
+const selection = new WeakMap();
+
+export function switchTransfer(player, transfer) {
+  selection.get(player)?.(transfer);
+}
+
 function observe(shell, player, transfer) {
   const ui = buildDisplay(shell, transfer);
   const {signal} = transfer;
@@ -170,8 +176,9 @@ function observe(shell, player, transfer) {
   async function poll() {
     stopTimer();
     if (signal.aborted || !visible || document.hidden || transfer.sampling) return;
-    await transfer.sample(offset);
-    if (signal.aborted || !visible || document.hidden) return;
+    const sampled = transfer;
+    await sampled.sample(offset);
+    if (sampled !== transfer || signal.aborted || !visible || document.hidden) return;
     const now = performance.now();
     if (now - lastSample >= 900) {
       rate = (transfer.delivered - previous) * 1000 / (now - lastSample);
@@ -210,10 +217,23 @@ function observe(shell, player, transfer) {
     cancelAnimationFrame(redraw);
     redraw = requestAnimationFrame(paint);
   }
-  transfer.changed = () => {
+  function changed() {
     repaint();
     if (transfer.loading !== undefined && !transfer.complete && !timer) void poll();
-  };
+  }
+  const original = transfer;
+  transfer.changed = changed;
+  selection.set(player, next => {
+    stopTimer();
+    transfer.changed = () => {};
+    transfer = next ?? original;
+    transfer.changed = changed;
+    history.length = 0;
+    lastSample = performance.now();
+    previous = transfer.delivered;
+    rate = 0;
+    resume();
+  });
   for (const name of ["timeupdate", "seeking", "waiting", "playing", "ended"]) {
     player.addEventListener(name, repaint, {signal});
   }
@@ -233,6 +253,7 @@ function observe(shell, player, transfer) {
     cancelAnimationFrame(redraw);
     resize?.disconnect();
     visibility?.disconnect();
+    selection.delete(player);
     transfer.changed = () => {};
   }, {once: true});
   resume();

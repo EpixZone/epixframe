@@ -99,6 +99,7 @@ export function seekController(player, signal) {
   function stop() {
     clearTimeout(timer);
     player.removeEventListener("progress", commit);
+    player.removeEventListener("emptied", stop);
     signal.removeEventListener("abort", stop);
     target = undefined;
   }
@@ -116,6 +117,7 @@ export function seekController(player, signal) {
         player.preload !== "metadata" || target === 0) return commit();
     signal.addEventListener("abort", stop, {once: true});
     player.addEventListener("progress", commit, {once: true});
+    player.addEventListener("emptied", stop, {once: true});
     timer = setTimeout(commit, 750);
     player.preload = "auto";
   }

@@ -22,6 +22,43 @@ function bufferAhead(player) {
   return 0;
 }
 
+// EpixNet compresses the peer map into at most 100 groups of 16 KiB
+// intervals. Map the actual byte sampled, including the short last group,
+// back to the same cell. A partial cell cannot prove a hole.
+export function coverage(snapshot) {
+  const {stats, sampledOffset, chunkSize} = snapshot;
+  const size = chunkSize ?? snapshot.size;
+  if (!Number.isSafeInteger(sampledOffset) || sampledOffset < 0 || sampledOffset >= size ||
+      !Array.isArray(stats?.peers)) return "Unknown";
+  const groups = Math.ceil(size / 16384);
+  const cells = Math.min(100, groups);
+  const group = Math.floor(sampledOffset / 16384);
+  const cell = Math.ceil((group + 1) * cells / groups) - 1;
+  let partial = false, missing = false;
+  for (const peer of stats.peers) {
+    const {map} = inventory(peer?.availability, snapshot);
+    if (map?.length !== cells) continue;
+    if (map[cell] === "h") return "Reported available";
+    if (map[cell] === ".") missing = true;
+    else partial = true;
+  }
+  if (partial) return "Uncertain";
+  return missing ? "No coverage reported" : "Unknown";
+}
+
+function stall(snapshot) {
+  const {stats} = snapshot;
+  if (stats?.have_ahead === 0 && coverage(snapshot) === "No coverage reported") {
+    return "No recent peer report covers the requested range. Wait for another peer or try a different quality.";
+  }
+  if (stats?.peers_known === 0 && !stats.peers?.length) {
+    return "No peers found for this Xite yet. Waiting for a peer with this file.";
+  }
+  if (stats?.session?.dialed > 0 && stats.session.connected === 0 && stats.session.age < 90) {
+    return "The node could not connect to any of the peers it tried. Check your connection.";
+  }
+}
+
 export function health(snapshot, player) {
   const {stats, complete, ahead} = snapshot;
   const need = player.duration > 0 ? snapshot.size * player.playbackRate / player.duration : null;
@@ -31,6 +68,8 @@ export function health(snapshot, player) {
   const slow = known(stats?.rate_in) && stats.rate_in < need * 0.9;
   let bars = [3, 8, 15, 30].filter(bound => lead > bound).length;
   if (slow && bars) bars--;
+  const warning = buffer < 5 && !stats?.rate_in && stall(snapshot);
+  if (warning) return {bars: 0, note: warning, need, lead, buffer};
   let note = "Waiting for more file data.";
   if (bars >= 2) note = "The download is keeping ahead of playback.";
   else if (slow && buffer < 5) note = "The download is slower than playback. The player may pause to buffer.";
@@ -108,6 +147,7 @@ export function rows(snapshot, state, transfer, outRate) {
     ["Node ahead (est.)", secs(state.lead)], ["To player", rate(outRate)],
     ["In flight", number(s?.inflight)], ["From node cache", cachePercent(s)],
     ["Node requests", requested], ["Failed chunks", number(s?.batch_failures)],
+    ["Peer coverage at read", coverage(snapshot)],
     ["Connected / dialed", connectionCount], ["Read ahead", read ? bytes(read.end - read.start) : "Idle"],
     ["Sent to player", bytes(transfer.delivered)], ["Preview requests", number(transfer.reads)],
     ["Node session", secs(s?.elapsed)], ["Preview open", secs((performance.now() - transfer.started) / 1000)]
@@ -119,7 +159,7 @@ export function rows(snapshot, state, transfer, outRate) {
 function inventory(data, {size, index, chunkSize}) {
   const scope = chunkSize ? "chunk " + (index + 1) : "file";
   if (!data || data.size !== (chunkSize ?? size) || !Number.isSafeInteger(data.have) ||
-      data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 ||
+      data.have < 0 || data.have > data.size || !Number.isSafeInteger(data.age) || data.age < 0 || data.age >= 90 ||
       typeof data.map !== "string" || !/^[hp.]{1,100}$/.test(data.map)) {
     return {summary: "Availability unknown"};
   }

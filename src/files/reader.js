@@ -1,4 +1,6 @@
 import { localObjects, MediaTransfer } from "./transfer.js";
+import { choices } from "./tracks.js";
+import { validateVtt } from "./choices.js";
 import { thumbnailInfo, checkJpeg } from "./thumbnail.js";
 
 // The reader accepts signed public slots and digest-pinned Xite assets.
@@ -118,27 +120,48 @@ export function passwordShare(links, href) {
   return !!match && links.validAddress(match[1]);
 }
 
-function selected(catalog, id, limit = 100_000) {
+function lockrChoices(catalog, entry, limit) {
+  return choices(entry.playback, (row, caption) => {
+    check(typeof row.id === "string" && fileId.test(row.id) && row.id !== entry.id && isHash(row.sha512));
+    const track = selected(catalog, row.id, limit, caption ? "caption" : "video");
+    check(track.layout && track.sha512 === row.sha512 && (track.folder ?? null) === (entry.folder ?? null));
+    check(!track.object || track.object !== (entry.object ?? entry.id));
+    return track;
+  });
+}
+
+function selectedType(entry, related) {
+  const type = related === "caption" ? "text/vtt" : mediaType(entry);
+  check(type, "No inline preview for this format. Open the file in Lockr.");
+  if (related === "caption") {
+    check(/\.vtt$/i.test(entry.name) && entry.size <= MiB);
+    check(["", "text/plain", "text/vtt", "application/octet-stream"].includes(entry.type ?? ""));
+  }
+  if (related === "video") check(type.startsWith("video/"));
+  return type;
+}
+
+function selected(catalog, id, limit = 100_000, related) {
   check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= limit);
   const files = catalog.files.filter(file => file?.id === id);
   check(files.length === 1, "This file is no longer available.");
   const entry = files[0];
-  if (Object.hasOwn(entry, "envelope") || Object.hasOwn(entry, "sealed")) throw new EncryptedFile();
+  if (["envelope", "sealed", "auxiliary"].some(field => Object.hasOwn(entry, field))) throw new EncryptedFile();
   check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
     !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
   check(Number.isSafeInteger(entry.size) && entry.size > 0);
   const object = entry.object ?? id;
   check(typeof object === "string" && fileId.test(object));
-  const type = mediaType(entry);
-  check(type, "No inline preview for this format. Open the file in Lockr.");
+  const type = selectedType(entry, related);
   const details = {name: entry.name, size: entry.size, type};
+  if (!related && type.startsWith("video/") && entry.playback) details.tracks = lockrChoices(catalog, entry, limit);
   const thumbnail = thumbnailInfo(entry, type);
   if (thumbnail) details.thumbnail = thumbnail;
   if (Object.hasOwn(entry, "layout")) {
     check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
     details.layout = entry.layout;
     details.sha512 = entry.sha512;
-    if (entry.layout === 4) return {...details, object};
+    if (entry.layout === 4) return {...details, object, folder: entry.folder};
     const dot = entry.name.lastIndexOf(".");
     check(entry.layout === 3 && !Object.hasOwn(entry, "object") && dot > 0 &&
       passiveExtensions.has(entry.name.slice(dot + 1).toLowerCase()));
@@ -250,7 +273,7 @@ async function publicReader(details, target, request, signal, localOnly, onMedia
     const length = end - start;
     check(Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
       start >= 0 && end <= size && length > 0 && length <= MiB, "Invalid byte range.");
-    transfer?.begin(0);
+    transfer?.begin(0, start);
     const result = await request("fileReadRange", {
       inner_path: path, offset: start, length, sha512, local_only: localOnly,
       ...(!localOnly && target.manifest && {mirror: true})
@@ -410,7 +433,7 @@ async function access(link, frame, signal, localOnly) {
     check(Array.isArray(permissions) && permissions.includes("Cors:" + link.address), "No existing grant.");
   } else {
     const grant = await frame.corsPermission(link.address).catch(() => null);
-    check(grant === "ok", "Access was not granted.");
+    check(grant === "ok", "Access was not granted. Allow the source Xite and try again.");
   }
   signal.throwIfAborted();
   const prefix = "cors-" + link.address + "/";
@@ -453,21 +476,29 @@ async function watchAsset(root, id, request, localOnly) {
       selected = row;
     }
   }
-  return primaryVideo(root, selected);
+  const source = Array.isArray(selected?.sources) ? selected.sources[0] : null;
+  const movie = videoAsset(root, source, false);
+  check(selected.size === undefined || selected.size === movie.size);
+  const title = selected.title;
+  if (typeof title === "string" && title.trim() && title.length <= 255 &&
+      !/[\p{Cc}\p{Cf}]/u.test(title)) movie.name = title;
+  movie.tracks = choices(selected, (row, caption) => {
+    check(row.src !== movie.path);
+    return videoAsset(root, row, caption);
+  }, true);
+  return movie;
 }
 
-function primaryVideo(root, selected) {
-  const source = Array.isArray(selected?.sources) ? selected.sources[0] : null;
+function videoAsset(root, source, caption) {
   const path = source?.src;
   check(typeof path === "string" && path.length <= 255, "Video source unavailable.");
-  const info = declaration(root.files_optional?.[path]);
-  check(!root.files?.[path] && (selected.size === undefined || info.size === selected.size));
-  const filename = assetName(path);
-  const type = filename && mediaType({name: filename});
-  check(type?.startsWith("video/") && (!source.type || type === mediaType(source)), "Invalid video source.");
-  const title = selected.title;
-  const name = typeof title === "string" && title.trim() && title.length <= 255 &&
-    !/[\p{Cc}\p{Cf}]/u.test(title) ? title : filename;
+  const info = declaration(root.files_optional?.[path], caption ? MiB : Number.MAX_SAFE_INTEGER);
+  check(!root.files?.[path] && (source.size === undefined || info.size === source.size));
+  check(source.sha512 === undefined || source.sha512 === info.sha512);
+  const name = assetName(path);
+  const type = caption ? "text/vtt" : name && mediaType({name});
+  if (caption) check(name && /\.vtt$/i.test(name) && (!source.type || source.type === type));
+  else check(type?.startsWith("video/") && (!source.type || type === mediaType(source)), "Invalid video source.");
   return {name, type, size: info.size, sha512: info.sha512, path};
 }
 
@@ -505,7 +536,7 @@ async function lockrFile(root, link, request, signal, localOnly) {
     ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
     : selected(catalog, link.id);
   const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
-  return {details, target};
+  return {details, target, folders: catalog.folders ?? []};
 }
 
 // A thumbnail is always a separate optional object. Never enter the
@@ -527,17 +558,51 @@ export async function openThumbnail(links, frame, href, signal) {
   return {blob: new Blob([bytes], {type: "image/jpeg"}), sha512: info.sha512};
 }
 
+// A passive local preview never requests missing bytes. A user choosing a
+// quality or track on its card explicitly opts into that one file, under
+// the original grant. Custom openLocal readers remain strictly local.
+function linkedMedia(tracks, context) {
+  const {root, folders, request, signal, localOnly} = context;
+  async function open(details, stop, onMedia) {
+    const active = stop ? AbortSignal.any([signal, stop]) : signal;
+    active.throwIfAborted();
+    const target = details.path ? {path: details.path} : publicPath(root, folders, details);
+    async function call(...args) {
+      active.throwIfAborted();
+      const result = await request(...args);
+      active.throwIfAborted();
+      return result;
+    }
+    if (details.type === "text/vtt") {
+      // Legacy sidecars can lack an EDX object ID. A single bounded read
+      // works for both forms, and still checks the content against the pin.
+      if (target.manifest) await verifyPage(target, details, call, localOnly);
+      const bytes = await verified(call, target.path, details, true, localOnly);
+      active.throwIfAborted();
+      check(validateVtt(bytes), "Invalid WebVTT subtitles.");
+      return bytes;
+    }
+    return publicReader(details, target, call, active, localOnly, onMedia);
+  }
+  const captions = tracks.captions.map(({label, lang, details}) => ({
+    label, lang, read: stop => open(details, stop)
+  }));
+  const sources = tracks.sources.map(({label, details}) => ({
+    label, type: details.type, size: details.size, open: (stop, onMedia) => open(details, stop, onMedia)
+  }));
+  return {captions, sources};
+}
+
 async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
   const root = await manifest(link, request, localOnly);
-  if (link.watch) {
-    const details = await watchAsset(root, link.watch, request, localOnly);
-    if (onDetails?.(details) === false) return null;
-    return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
-  }
   if (link.path) return openPinnedAsset(root, link, request, signal, localOnly, onMedia);
-  const {details, target} = await lockrFile(root, link, request, signal, localOnly);
+  const {details, target, folders} = link.watch
+    ? {details: await watchAsset(root, link.watch, request, localOnly)}
+    : await lockrFile(root, link, request, signal, localOnly);
+  const {tracks, ...file} = details;
   // A card can switch to Download without even looking up local chunks.
-  if (onDetails?.(details) === false) return null;
-  if (target) return publicReader(details, target, request, signal, localOnly, onMedia);
-  return reader(details, root.files_optional, request, signal, localOnly, onMedia);
+  if (onDetails?.(file) === false) return null;
+  if (tracks) file.playback = linkedMedia(tracks, {root, folders, request, signal, localOnly: localOnly && !onMedia});
+  if (link.watch || target) return publicReader(file, target ?? {path: file.path}, request, signal, localOnly, onMedia);
+  return reader(file, root.files_optional, request, signal, localOnly, onMedia);
 }

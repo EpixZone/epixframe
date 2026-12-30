@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Offer on-demand WebVTT subtitles and publisher-supplied video qualities
+  for signed Watch and Lockr links. Add the standalone EpixPlayback helper.
+- Explain playback failures and show peer coverage for the requested range
+  in transfer details.
+
 - Read public image thumbnails and video posters on request via
   `files.thumbnail` or **Show thumbnail**. Verify the optional image
   separately and reuse it as a video poster when playing the same file.

@@ -794,3 +794,151 @@ test('a valid signature never authorizes oversize JPEG dimensions, metadata or n
     await assert.rejects(f.files.thumbnail(f.ref), /Invalid JPEG/);
   }
 });
+
+const subtitle = Buffer.from('WEBVTT\n\n00:00.000 --> 00:04.000\nA test cue\n');
+const subtitleHash = createHash('sha512').update(subtitle).digest('hex').slice(0, 64);
+const subtitleInfo = {size: subtitle.length, sha512: subtitleHash};
+
+function videoFixture() {
+  const f = watchFixture();
+  const text = 'captions/sunset.en.vtt';
+  const low = 'video/sunset.360p.webm';
+  const info = {size: 2 ** 34, sha512, b3: '1'.repeat(64)};
+  f.root.files_optional[low] = info;
+  f.root.files_optional[text] = subtitleInfo;
+  f.movie.captions = [{label: 'English', lang: 'en', src: text}];
+  f.movie.sources.push({height: 360, src: low});
+  f.declare(f.category, [f.movie]);
+  f.storage.set(text, subtitle.toString('base64'));
+  return {...f, low, text, info};
+}
+
+test('Watch verifies a requested WebVTT track on demand and stays pinned after catalog changes', async () => {
+  const f = videoFixture();
+  const file = await f.files.open(f.watch);
+  assert.equal(file.playback.captions[0].label, 'English');
+  assert.equal(file.playback.sources[0].label, '360p');
+  assert.ok(!f.calls.some(([,args]) => [f.text, f.low].some(path => args.inner_path?.endsWith(path))));
+  const track = file.playback.captions[0];
+  assert.deepEqual(Buffer.from(await track.read()), subtitle);
+  assert.equal(f.calls.at(-1)[1].max_bytes, subtitle.length);
+  f.storage.set(f.text, Buffer.alloc(subtitle.length).toString('base64'));
+  await assert.rejects(track.read(), /changed/);
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(track.read(stop.signal), {name:'AbortError'});
+  assert.ok(!f.calls.some(([cmd]) => cmd === 'fileReadRange'));
+});
+
+test('Watch never offers cross-Xite tracks, metadata conflicts, duplicate labels or oversized groups', async () => {
+  for (const src of ['https://x.test/a.vtt', 'data/users/someone/a.vtt', 'captions/../x.vtt', 'style.css', 'cors-other/a.vtt']) {
+    const f = videoFixture();
+    f.root.files_optional[src] = subtitleInfo;
+    f.movie.captions[0].src = src;
+    f.movie.sources[1].sha512 = 'b'.repeat(64);
+    f.declare(f.category, [f.movie]);
+    assert.equal((await f.files.open(f.watch)).playback, undefined);
+  }
+  for (const mutate of [
+    f => { f.movie.captions[0].lang = 'en&'; },
+    f => { f.movie.captions[0].label = 'hidden\ntext'; },
+    f => { f.movie.captions[0].label = 'Off'; },
+    f => { f.root.files_optional[f.text] = {...subtitleInfo, size: 1048577}; },
+    f => { f.movie.captions = Array(9).fill(f.movie.captions[0]); }
+  ]) {
+    const f = videoFixture();
+    mutate(f);
+    f.movie.sources.push({label: '360P', src: 'video/dupe.webm'});
+    f.root.files_optional['video/dupe.webm'] = f.info;
+    f.declare(f.category, [f.movie]);
+    const file = await f.files.open(f.watch);
+    assert.equal(file.playback.captions.length, 0);
+    assert.equal(file.playback.sources.length, 1);
+  }
+});
+
+function linkedFixture() {
+  const f = namedFixture({name: 'Original.webm'});
+  const vtt = {...f.entry, name: 'Demo.vtt', id: '1'.repeat(32), layout: 4, ...subtitleInfo};
+  const alt = {...f.entry, name: 'Low.webm', id: '2'.repeat(32), size: 2 ** 34};
+  const captionPath = 'data/public/objects/11/' + vtt.id + '.bin';
+  const captionPage = 'data/public/objects/11/content.json';
+  const path = f.path.replace(f.entry.name, alt.name);
+  f.pin(captionPage, {[vtt.id + '.bin']: subtitleInfo});
+  f.pin(f.manifest, {[f.entry.name]: f.info, [alt.name]: {size: alt.size, sha512}});
+  f.entry.playback = {
+    captions: [{id: vtt.id, sha512: vtt.sha512, label: 'French', lang: 'fr-FR'}],
+    sources: [{id: alt.id, sha512: alt.sha512, label: '480p'}]
+  };
+  function update() { f.declare(f.folder, {files: [f.entry, vtt, alt]}); }
+  update();
+  const cmd = f.frame.cmd;
+  const reads = [];
+  const info = {inner_path: path, size: alt.size, sha512, is_downloaded: false};
+  f.frame.cmd = async (command, args) => {
+    const key = args?.inner_path?.slice(('cors-' + address + '/').length);
+    if (![path, captionPage, captionPath].includes(key)) return cmd(command, args);
+    reads.push({command, key, args});
+    if (command === 'fileNeed') return 'ok';
+    if (command === 'fileGet') return key === captionPage ? f.storage.get(key) : subtitle.toString('base64');
+    if (command === 'optionalFileInfo') return info;
+    assert.equal(command, 'fileReadRange');
+    return data.toString('base64');
+  };
+  return {...f, update, vtt, alt, captionPage, path, reads, alternateInfo: info};
+}
+
+test('Lockr choices use sibling pins in the same verified page and load only after selection', async () => {
+  const f = linkedFixture();
+  const stop = new AbortController();
+  const original = await f.files.open(f.ref, stop.signal);
+  const {captions, sources} = original.playback;
+  assert.equal(captions[0].lang, 'fr-FR');
+  assert.equal(sources[0].type, 'video/webm');
+  assert.equal(sources[0].size, 2 ** 34);
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(Buffer.from(await captions[0].read()), subtitle);
+  assert.ok(f.reads.every(row => row.key.includes('objects/11/')));
+  const alt = await sources[0].open();
+  assert.deepEqual([...await alt.read(alt.size - 3, alt.size)], [...data]);
+  assert.deepEqual(f.reads.at(-1).args, {inner_path:'cors-' + address + '/' + f.path, offset:2 ** 34 - 3,
+    length:3, sha512, local_only:false, mirror:true});
+  f.storage.set(f.captionPage, f.storage.get(f.captionPage) + ' ');
+  await assert.rejects(captions[0].read(), /changed/);
+  f.alternateInfo.sha512 = '5'.repeat(64);
+  await assert.rejects(sources[0].open(), /changed/);
+  assert.deepEqual([...await original.read(0,3)], [...data]);
+  stop.abort();
+  await assert.rejects(alt.read(0,3), {name:'AbortError'});
+  await assert.rejects(captions[0].read(), {name:'AbortError'});
+});
+
+test('Lockr ignores private, cross-folder, malformed or stale associations and preserves the original', async () => {
+  for (const change of [
+    file => { file.envelope = {}; },
+    file => { file.folder = '1'.repeat(32); },
+    file => { file.auxiliary = '9'.repeat(32); },
+    file => { file.sealed = ''; },
+    file => { file.path = 'elsewhere'; },
+    file => { file.sha512 = '1'.repeat(64); },
+    file => { file.type = 'text/html'; }
+  ]) {
+    const f = linkedFixture();
+    change(f.vtt);
+    change(f.alt);
+    f.update();
+    const file = await f.files.open(f.ref);
+    assert.equal(file.playback, undefined);
+    assert.equal(file.type, 'video/webm');
+    assert.deepEqual(f.reads, []);
+  }
+});
+
+test('custom local Lockr readers never fetch missing variants, pages or subtitles', async () => {
+  const f = linkedFixture();
+  f.info.is_downloaded = true;
+  const {playback} = await f.files.openLocal(f.ref);
+  await assert.rejects(playback.sources[0].open(), /not fully/);
+  assert.deepEqual(Buffer.from(await playback.captions[0].read()), subtitle);
+  assert.ok(f.reads.every(({command, args}) => command !== 'fileNeed' && !args.required));
+});
