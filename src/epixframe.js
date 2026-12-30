@@ -336,6 +336,8 @@ class EpixFrame {
     return this.cmd('fileGet', params);
   }
 
+  fileUpload(params) { return this.cmd('fileUpload', params); }
+  fileReadRange(params) { return this.cmd('fileReadRange', params); }
   fileWrite(path, content) { return this.cmd('fileWrite', [path, content]); }
   fileDelete(path) { return this.cmd('fileDelete', path); }
   fileList(path) { return this.cmd('fileList', path); }
@@ -386,8 +388,9 @@ class EpixFrame {
     const request = {};
     this._watchRequests.set(args, request);
     void this.cmd('dbQuery', args, cb);
+    const entry = this._waitingCb[request.id];
     return () => {
-      if (request.id != null) delete this._waitingCb[request.id];
+      if (entry && this._waitingCb[request.id] === entry) delete this._waitingCb[request.id];
     };
   }
 
@@ -814,11 +817,22 @@ class EpixFrame {
     }
   }
 
+  // The wrapper reserves IDs from 1,000,000 upward. Long transfers may
+  // wrap repeatedly while earlier requests are still awaiting a response.
+  _takeId() {
+    const last = 999999;
+    for (let tried = 0; tried < last; tried++) {
+      const id = this._nextId;
+      this._nextId = id === last ? 1 : id + 1;
+      if (!Object.hasOwn(this._waitingCb, id)) return id;
+    }
+    throw new Error('Too many outstanding EpixNet requests.');
+  }
+
   _send(message, cb, resolve, reject) {
     message.wrapper_nonce = this._wrapperNonce;
-    message.id = this._nextId;
-    this.next_message_id = this._nextId; // CoffeeScript compat
-    this._nextId++;
+    message.id = this._takeId();
+    this.next_message_id = message.id; // CoffeeScript compat
 
     this._postToWrapper(message);
 
@@ -834,7 +848,7 @@ class EpixFrame {
 
   _sendRaw(message) {
     message.wrapper_nonce = this._wrapperNonce;
-    message.id = this._nextId++;
+    message.id = this._takeId();
     this._postToWrapper(message);
   }
 

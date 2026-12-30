@@ -23,6 +23,13 @@ async function controlPage() {
   });
 }
 
+export async function controlDownload(validAddress) {
+  if (!isolated(validAddress) || !isSecureContext || self.origin !== location.origin || !navigator.serviceWorker) {
+    throw new Error("For this large download, use an isolated EpixNet tab.");
+  }
+  await controlPage();
+}
+
 function bufferedAhead(player) {
   if (!(player instanceof HTMLMediaElement) || player.seeking || player.readyState < 3) return 0;
   const { buffered, currentTime } = player;

@@ -91,7 +91,38 @@ function clock(seconds) {
   return prefix + ":" + pad(total % 60);
 }
 
-function timeline(player, signal) {
+// A paused Chromium player with metadata alone can read a WebM from the
+// beginning on its first seek. Let it request the cue index first. A
+// fully cached clip may never send another progress event.
+export function seekController(player, signal) {
+  let target, timer;
+  function stop() {
+    clearTimeout(timer);
+    player.removeEventListener("progress", commit);
+    signal.removeEventListener("abort", stop);
+    target = undefined;
+  }
+  function commit() {
+    const time = target;
+    stop();
+    if (!signal.aborted && Number.isFinite(player.duration)) player.currentTime = time;
+  }
+  function move(time) {
+    if (signal.aborted || !Number.isFinite(player.duration)) return;
+    const waiting = target !== undefined;
+    target = Math.max(0, Math.min(player.duration, time));
+    if (waiting) return;
+    if (player.tagName !== "VIDEO" || !player.paused || player.played.length ||
+        player.preload !== "metadata" || target === 0) return commit();
+    signal.addEventListener("abort", stop, {once: true});
+    player.addEventListener("progress", commit, {once: true});
+    timer = setTimeout(commit, 750);
+    player.preload = "auto";
+  }
+  return { move, time: () => target ?? player.currentTime };
+}
+
+function timeline(player, position, signal) {
   const seek = range("seek", "Seek");
   const time = part("span", "time");
   let scrubbing = false;
@@ -99,7 +130,7 @@ function timeline(player, signal) {
     const duration = Number.isFinite(player.duration) ? player.duration : 0;
     seek.disabled = duration <= 0;
     seek.max = String(duration || 1);
-    if (!scrubbing) seek.value = String(player.currentTime);
+    if (!scrubbing) seek.value = String(position.time());
     const value = seek.valueAsNumber;
     time.textContent = clock(value) + " / " + (duration ? clock(duration) : "–:––");
     seek.setAttribute("aria-valuetext", time.textContent);
@@ -120,7 +151,7 @@ function timeline(player, signal) {
   seek.addEventListener("input", () => { scrubbing = true; paint(); }, {signal});
   seek.addEventListener("change", () => {
     scrubbing = false;
-    if (!seek.disabled) player.currentTime = seek.valueAsNumber;
+    if (!seek.disabled) position.move(seek.valueAsNumber);
     paint();
   }, {signal});
   seek.addEventListener("pointercancel", () => { scrubbing = false; paint(); }, {signal});
@@ -190,13 +221,13 @@ function fullscreenControl(shell, signal) {
   return full;
 }
 
-function transport(player, badge, toggle, signal) {
+function transport(player, position, badge, toggle, signal) {
   const play = button("play", "play", "Play", toggle, signal);
   const back = button("back", "back", "Back 10 seconds", () => {
-    player.currentTime = Math.max(0, player.currentTime - 10);
+    position.move(position.time() - 10);
   }, signal);
   const forward = button("forward", "forward", "Forward 10 seconds", () => {
-    player.currentTime = Math.min(player.duration, player.currentTime + 10);
+    position.move(position.time() + 10);
   }, signal);
   function update() {
     const paused = player.paused || player.ended;
@@ -253,7 +284,8 @@ export function addControls(shell, player, signal) {
     else player.pause();
   }
   try {
-    const {seek, time} = timeline(player, events);
+    const position = seekController(player, events);
+    const {seek, time} = timeline(player, position, events);
     const tools = part("span", "tools", ...soundControls(player, events), speedControl(player, events));
     if (player.tagName === "VIDEO") {
       badge = button("badge", "play", "Play video", toggle, events);
@@ -261,7 +293,7 @@ export function addControls(shell, player, signal) {
       if (document.fullscreenEnabled && shell.requestFullscreen) tools.append(fullscreenControl(shell, events));
       stage.append(badge);
     }
-    const keys = transport(player, badge, toggle, events);
+    const keys = transport(player, position, badge, toggle, events);
     controls.append(seek, part("span", "toolbar", keys, time, tools));
     shortcuts(controls, player, toggle, events);
     shell.append(controls);

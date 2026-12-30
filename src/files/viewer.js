@@ -1,5 +1,5 @@
 import { trimLinkPunctuation } from "../link-token.js";
-import { fileKind, openFile } from "./reader.js";
+import { EncryptedFile, fileKind, openFile, passwordShare } from "./reader.js";
 import { fileIcon } from "./file-icons.js";
 import { saveArchive } from "./download.js";
 import { mountPlayback } from "./playback.js";
@@ -10,6 +10,13 @@ function element(tag, className, text) {
   node.className = className;
   if (text) node.textContent = text;
   return node;
+}
+
+function lockrLink(local, label) {
+  const link = element("a", "lockr-link", label);
+  link.href = local;
+  link.target = "_top";
+  return link;
 }
 
 function control(name, label) {
@@ -32,13 +39,11 @@ function sourceDetails(file, frame) {
   menu.append(name, address);
   // Only a Lockr share carries a catalog ID. A signed Xite path or user
   // slot belongs to its own source and cannot identify a Lockr entry.
-  const target = "epix://" + file.address + "/" + (file.id ? "?file=" + file.id : "");
+  const route = file.watch ? "?Watch/" + file.watch : "";
+  const target = "epix://" + file.address + "/" + (file.id ? "?file=" + file.id : route);
   const local = frame.localUrl?.(target);
   if (local) {
-    const link = element("a", "lockr-link", file.id ? "Open source lockr" : "Open source Xite");
-    link.href = local;
-    link.target = "_top";
-    menu.append(link);
+    menu.append(lockrLink(local, file.id ? "Open source lockr" : "Open source Xite"));
   }
   options.append(more, menu);
   function show(open) {
@@ -162,12 +167,18 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
   }
 
   function card(href, caption, manualPictures, filenameHint) {
+    if (passwordShare(links, href)) {
+      const local = getFrame().localUrl?.(href);
+      const label = caption?.trim() && files.portableText(caption) !== href
+        ? caption : "Open password-protected file in Lockr";
+      return local ? lockrLink(local, label) : null;
+    }
     if (files.isPicture(href)) return picture(href, caption, manualPictures);
     const file = files.parse(href);
     if (!file) return null;
     const panel = element("span", "lockr-card");
     const custom = caption?.trim() && files.portableText(caption) !== href;
-    const label = custom ? caption : file.filename || "Epix Lockr file";
+    const label = custom ? caption : file.filename || file.watch || "Epix Lockr file";
     const title = element("strong", "lockr-title", label);
     const source = sourceDetails(file, getFrame());
     const header = element("span", "lockr-header");
@@ -250,6 +261,11 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
       // Missing bytes, a revoked grant or a missing viewer leave the ordinary
       // preview action in place. Only a user action may prompt or download.
       if (!localOnly) {
+        const local = error instanceof EncryptedFile && getFrame().localUrl?.(view.href);
+        if (local) {
+          view.status.replaceChildren("This file is encrypted. ", lockrLink(local, "Open in Lockr"));
+          return;
+        }
         view.status.textContent = error instanceof Error && !(error instanceof SyntaxError)
           ? error.message : "Could not load this file. Check your connection or open the source Xite.";
       }
@@ -269,7 +285,7 @@ export function createViewer(files, getFrame, inlineImage, pdfViewer, links) {
       signal.throwIfAborted();
       if (!file) return stop(view);
       if (fileKind(file) === "archive") {
-        if (downloading) await saveArchive(file, view.status);
+        if (downloading) await saveArchive(file, view.status, links.validAddress);
         if (!signal.aborted) stop(view);
         return;
       }

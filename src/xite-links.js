@@ -32,6 +32,8 @@ function polymod(words) {
 // Exclude wrapper capabilities even if the caller accepts the destination.
 function splitRef(ref) {
   if (typeof ref !== 'string' || ref.length > 2048) return null;
+  const watch = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/\?Watch\/[a-zA-Z0-9_-]{1,128})$/.exec(ref);
+  if (watch && validAddress(watch[1])) return { address: watch[1], path: watch[2] };
   const parts = /^epix:\/\/(epix1[a-z0-9]{38,58})(\/[a-zA-Z0-9_.~/-]*(?:\?[a-zA-Z0-9_.~=&-]+)?)$/.exec(ref);
   if (!parts || !validAddress(parts[1])) return null;
   if (/\/{2}|\/\.\.?(?:[/?]|$)|[?&](?:ajax_key|wrapper_nonce|access_token|auth|token|session)=/i.test(parts[2])) return null;

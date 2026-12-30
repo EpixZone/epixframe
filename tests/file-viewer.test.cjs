@@ -87,7 +87,7 @@ test('pinned Xite files require the exact manifest entry, revision, length and b
   const prefix = 'cors-' + address + '/';
   assert.deepEqual(calls.slice(1).map(([, p]) => p.inner_path), [prefix + 'content.json', prefix + path, prefix + path]);
   assert.equal(calls[3][1].max_bytes, data.length);
-  for (const wrong of [{sha512: 'a'.repeat(64)}, {size: 16 * 1024 * 1024 + 1}]) {
+  for (const wrong of [{sha512: 'a'.repeat(64)}, {size: Number.MAX_SAFE_INTEGER + 1}]) {
     const changed = fixture();
     Object.assign(changed.info, wrong);
     await assert.rejects(changed.files.open(asset));
@@ -106,6 +106,9 @@ test('ZIP downloads require the signed revision and retain the exact optional pa
   assert.deepEqual(file.downloads, [{path: zipPath, sha512}]);
   assert.deepEqual([...await file.read(0, data.length)], [...data]);
   await assert.rejects(files.open(zip.replace(sha512, 'a'.repeat(64))), /revision/);
+  // Required files still use the bounded whole-file reader.
+  delete root.files_optional[zipPath];
+  root.files = {[zipPath]: info};
   info.size = 16 * 1024 * 1024 + 1;
   await assert.rejects(files.open(zip), /invalid/);
 });
@@ -274,18 +277,19 @@ function indexedFixture(onRead) {
     dir, chunk, declare, root, storage, frame};
 }
 
-function namedFixture({name = 'Day 1.png', size = data.length, top = false} = {}) {
+function namedFixture({name = 'Day 1.png', size = data.length, top = false, object} = {}) {
   const source = indexedFixture();
   const {root, chunk, entry, frame, declare, catalog, folder, calls} = source;
   const album = {id: 'e'.repeat(32), parent: null, name: 'Photos'};
   const child = {id: 'f'.repeat(32), parent: album.id, name: 'Été'};
   const folders = top ? [] : [child, album];
-  Object.assign(entry, {layout: 3, folder: top ? null : child.id, name, size, sha512});
+  Object.assign(entry, {layout: object ? 4 : 3, object, folder: top ? null : child.id, name, size, sha512});
   declare(catalog, {indexed: true, folders, pages: [source.token]});
   declare(folder, {files: [entry]});
   delete root.files_optional[chunk];
-  const dir = top ? 'data/public/' : 'data/public/Photos/Été/';
-  const path = dir + name;
+  const dir = object ? 'data/public/objects/' + object.slice(0, 2) + '/' : top ? 'data/public/' : 'data/public/Photos/Été/';
+  const filename = object ? object + '.bin' : name;
+  const path = dir + filename;
   const manifest = dir + 'content.json';
   root.includes = {};
   function pin(inner_path, files_optional, extra = {}) {
@@ -294,7 +298,7 @@ function namedFixture({name = 'Day 1.png', size = data.length, top = false} = {}
     const page_sha512 = createHash('sha512').update(raw).digest('hex').slice(0, 64);
     root.includes[inner_path] = {optional_page: true, includes_allowed: false, files_allowed: '^$', page_sha512};
   }
-  pin(manifest, {[name]: {size, sha512}});
+  pin(manifest, {[filename]: {size, sha512}});
   const info = {inner_path: path, size, sha512, is_downloaded: false};
   const ranges = [];
   const cmd = frame.cmd;
@@ -539,4 +543,137 @@ test('nearby cards share a pending grant check without caching a decision', asyn
   assert.equal(calls.filter(([cmd]) => cmd === 'siteInfo').length, 1);
   permissions.length = 0;
   await assert.rejects(files.openLocal(asset), /grant/);
+});
+
+test('large public files use one signed child, exact safe offsets and a single cleanup path', async () => {
+  for (const object of [undefined, 'de' + 'f'.repeat(30)]) {
+    const size = 2 ** 40 + 7;
+    const f = namedFixture({name: 'Camera.m4v', size, object});
+    const file = await f.files.open(f.ref);
+    assert.equal(file.type, 'video/mp4');
+    assert.equal(file.size, size);
+    assert.deepEqual(file.downloads, [{path: f.path, sha512}]);
+    assert.deepEqual([...await file.read(size - 3, size)], [...data]);
+    assert.equal(f.ranges[0].offset, size - 3);
+    assert.equal(f.ranges[0].length, 3);
+    assert.equal(f.ranges[0].mirror, true);
+    assert.equal(f.calls.filter(([cmd]) => cmd === 'dirList').length, 0);
+    if (object) {
+      assert.equal(f.path, 'data/public/objects/de/' + object + '.bin');
+      for (const patch of [{envelope: {}}, {sealed: ''}, {object: '../../foreign'}, {path: f.path}]) {
+        f.declare(f.folder, {files: [{...f.entry, ...patch}]});
+        await assert.rejects(f.files.open(f.ref), /invalid|encrypted/);
+      }
+    }
+  }
+});
+
+function watchFixture({src = 'video/sunset.m4v', type = 'video/mp4', size = 2 ** 35 + 3, grant = 'ok'} = {}) {
+  const watch = 'epix://' + address + '/?Watch/film-1';
+  const category = 'data/catalog/popular.json';
+  const movie = {video_id: 'film-1', title: 'Sunset', sources: [{src, type}], size};
+  const root = {address, files: {}, files_optional: {[src]: {size, sha512, b3: 'f'.repeat(64)}}};
+  const storage = new Map(), calls = [];
+  const info = {inner_path: src, sha512, size, is_downloaded: false};
+  function declare(file, rows) {
+    const body = JSON.stringify({video: rows});
+    storage.set(file, body);
+    root.files[file] = {size: Buffer.byteLength(body), sha512: createHash('sha512').update(body).digest('hex').slice(0, 64)};
+  }
+  declare(category, [movie]);
+  const frame = Object.create(EpixFrame.prototype);
+  frame.cmd = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'siteInfo') return {settings:{permissions:['Cors:' + address]}};
+    if (cmd === 'corsPermission') return grant;
+    const prefix = 'cors-' + address + '/';
+    assert.ok(args.inner_path.startsWith(prefix));
+    const path = args.inner_path.slice(prefix.length);
+    if (cmd === 'fileGet') return path === 'content.json' ? JSON.stringify(root) : storage.get(path);
+    if (cmd === 'fileNeed') {assert.ok(storage.has(path));return 'ok';}
+    assert.equal(path, src);
+    if (cmd === 'optionalFileInfo') return info;
+    assert.equal(cmd, 'fileReadRange');
+    assert.equal(args.sha512, sha512);
+    return data.toString('base64');
+  };
+  return {files:create({frame,links:EpixFrame.links}), calls, info, watch, category, root, storage, declare, movie, src};
+}
+
+test('Watch URLs and pinned optional Xite assets resolve signed snapshots and seek beyond 4 GiB', async () => {
+  const f = watchFixture();
+  const {files, watch, info, src} = f;
+  const web = watch.replace('epix://', 'http://127.0.0.1:42222/');
+  assert.equal(files.portableText(web), watch);
+  assert.equal(files.portablePaste('', 0, 0, web), watch);
+  assert.equal(EpixFrame.links.toLocal(watch, 'http://localhost:42231'), web.replace('127.0.0.1:42222', 'localhost:42231'));
+  for (const invalid of [watch + '&next=1', watch + '/x', watch + '#comment', watch.replace('film-1', '..')]) {
+    assert.equal(files.accepts(invalid), false);
+  }
+  assert.deepEqual(f.calls, []);
+  for (const href of [watch, make(src)]) {
+    f.calls.length = 0;
+    const reader = await files.open(href);
+    assert.equal(reader.name, href === watch ? 'Sunset' : 'sunset.m4v');
+    assert.equal(reader.type, 'video/mp4');
+    assert.deepEqual(reader.downloads, [{path:src, sha512}]);
+    assert.equal(f.calls.filter(([cmd]) => cmd === 'fileReadRange').length, 0);
+    assert.deepEqual([...await reader.read(info.size - 3, info.size)], [...data]);
+    assert.deepEqual(f.calls.at(-1), ['fileReadRange', {inner_path:'cors-' + address + '/' + src,
+      offset:info.size - 3, length:3, local_only:false, sha512}]);
+  }
+  info.sha512 = '0'.repeat(64);
+  await assert.rejects(files.open(watch), /changed/);
+  await assert.rejects(files.open(make(src)), /changed/);
+});
+
+test('a Watch link needs consent and never requests missing bytes from a passive preview', async () => {
+  const denied = watchFixture({grant:'denied'});
+  await assert.rejects(denied.files.open(denied.watch), /not granted/);
+  assert.deepEqual(denied.calls.map(([cmd]) => cmd), ['corsPermission']);
+  const f = watchFixture();
+  await assert.rejects(f.files.openLocal(f.watch), /not fully/);
+  f.info.is_downloaded = true;
+  const reader = await f.files.openLocal(f.watch);
+  await reader.read(0, 3);
+  assert.equal(f.calls.at(-1)[1].local_only, true);
+  assert.ok(f.calls.every(([cmd, params]) => cmd !== 'fileNeed' && cmd !== 'corsPermission' && !params?.required));
+});
+
+test('Watch rejects stale, ambiguous, oversized or unsafe catalogs before taking a media range', async () => {
+  for (const change of [
+    f => f.declare('data/catalog/duplicate.json', [f.movie]),
+    f => f.storage.set(f.category, f.storage.get(f.category).replace('Sunset', 'Sunlit')),
+    f => { f.root.files[f.category].size = 8 * 1024 * 1024 + 1; },
+    f => { f.root.files_optional[f.src].size++; },
+    f => { delete f.root.files_optional[f.src]; },
+    f => { for (let i = 0; i < 64; i++) f.declare('data/catalog/' + i + '.json', []); }
+  ]) {
+    const f = watchFixture();
+    change(f);
+    await assert.rejects(f.files.open(f.watch));
+    assert.ok(!f.calls.some(([cmd]) => cmd === 'optionalFileInfo' || cmd === 'fileReadRange'));
+  }
+  for (const src of ['data/users/a.epix/file.mp4', 'video/../movie.mp4', 'https://outside.test/film.mp4',
+    'merged-Other/foreign/file.mp4', 'cors-foreign/video.mp4', 'page.html', 'archive.zip', 'video/media.webm']) {
+    const f = watchFixture({src});
+    await assert.rejects(f.files.open(f.watch), /Invalid video/);
+    assert.ok(!f.calls.some(([cmd]) => cmd === 'optionalFileInfo' || cmd === 'fileReadRange'));
+  }
+});
+
+test('password shares navigate to Lockr and never turn into inline read requests', () => {
+  const {files, calls} = fixture();
+  const path = address + '/?file=' + 'a'.repeat(32) + '&share=v1.' + 'A'.repeat(118);
+  const ref = 'epix://' + path;
+  const local = 'http://localhost:42222/' + path;
+  assert.equal(files.portableText(local), ref);
+  assert.equal(files.portablePaste('', 0, 0, local), ref);
+  assert.equal(files.parse(ref), null);
+  assert.equal(files.accepts(ref), false);
+  assert.equal(files.acceptsLink(ref), true);
+  for (const invalid of [local.slice(0, -1), local + '&auth=test', local + '#extra']) {
+    assert.equal(files.portableText(invalid), invalid);
+  }
+  assert.deepEqual(calls, []);
 });

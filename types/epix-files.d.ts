@@ -24,6 +24,7 @@ export interface FileOptions {
 export type FileReference =
   | PublicFileReference
   | {address: string; path: string; filename: string; sha512: string}
+  | {address: string; watch: string}
   | {address: string; id: string};
 
 export interface FileReader {
@@ -31,13 +32,15 @@ export interface FileReader {
   type: string;
   size: number;
   signal: AbortSignal;
-  /** End is exclusive. Lockr ranges may span at most 1 MiB. */
+  /** End is exclusive. Streaming ranges may span at most 1 MiB. */
   read(start: number, end: number): Promise<Uint8Array>;
 }
 
 export interface FileClient {
   parse(href: string): FileReference | null;
   accepts(href: string): boolean;
+  /** Includes password links that can only open in the source Lockr. */
+  acceptsLink(href: string): boolean;
   reference(address: string, path: string, sha512: string): string | null;
   isPicture(href: string): boolean;
   portableText(text: string, start?: number, end?: number): string;

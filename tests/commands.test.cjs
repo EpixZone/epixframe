@@ -183,3 +183,29 @@ test('the beforeunload scroll save registers no pending callback', () => {
   assert.equal(pendingCount(frame), before);
   assert.ok(h.lastSent('wrapperReplaceState'));
 });
+
+test('resumable file operations preserve upload IDs and byte offsets beyond 4 GiB', async () => {
+  const h = load();
+  const frame = h.frame();
+  const session = {inner_path:'data/public/movie.mp4', upload_id:'e'.repeat(32)};
+  const offset = 2 ** 35 + 1;
+  const sha512 = 'f'.repeat(64);
+  for (const [op, reply] of [
+    [{action:'begin', size:offset+1}, {size:offset+1,offset,metadata:''}],
+    [{action:'read', offset:offset-1, length:1}, {content_base64:'YQ=='}],
+    [{action:'append', offset, content_base64:'Yg=='}, {size:offset+1,offset:offset+1,sha512:null}],
+    [{action:'finish', sha512}, {size:offset+1,offset:offset+1,sha512}],
+    [{action:'cancel'}, 'ok']
+  ]) {
+    const body = {...session,...op};
+    const request = frame.fileUpload(body);
+    assert.deepEqual(h.lastSent('fileUpload').params, body);
+    h.respond('fileUpload', reply);
+    assert.deepEqual(await request, reply);
+  }
+  const params = {inner_path:session.inner_path,sha512,offset,length:1,local_only:true};
+  const request = frame.fileReadRange(params);
+  assert.deepEqual(h.lastSent('fileReadRange').params, params);
+  h.respond('fileReadRange', null);
+  assert.equal(await request, null);
+});

@@ -6,6 +6,8 @@
  */
 
 export interface ServerInfo {
+  /** True on disk-backed nodes that accept resumable optional uploads. */
+  file_upload?: boolean;
   ip_external: string;
   platform: string;
   fileserver_ip: string;
@@ -129,6 +131,35 @@ export interface PublishedFile {
   url: string;
   published: boolean;
   peers: number;
+}
+
+/** A stable upload_id is 32 lowercase hexadecimal characters. */
+export type FileUploadRequest = {
+  inner_path: string;
+  upload_id: string;
+} & (
+  | {action: 'begin'; size: number; metadata?: string}
+  | {action: 'append'; offset: number; content_base64: string}
+  | {action: 'read'; offset: number; length: number}
+  | {action: 'finish'; sha512: string}
+  | {action: 'cancel'}
+);
+
+export interface FileUploadResponses {
+  begin: {size: number; offset: number; metadata: string; sha512?: string};
+  append: {size: number; offset: number; sha512: null};
+  read: {content_base64: string};
+  finish: {size: number; offset: number; sha512: string};
+  cancel: 'ok';
+}
+
+export interface FileRangeRequest {
+  inner_path: string;
+  offset: number;
+  length: number;
+  sha512: string;
+  local_only?: boolean;
+  mirror?: boolean;
 }
 
 export interface FileGetOptions {
@@ -418,6 +449,10 @@ export declare class EpixFrame {
   publicFilePublish(options: PublicFilePublishOptions): Promise<PublishedFile>;
 
   fileGet(path: string, opts?: FileGetOptions): Promise<string | null>;
+  /** Bounded upload sessions survive reconnects. Sign the file after finish. */
+  fileUpload<T extends FileUploadRequest>(params: T): Promise<FileUploadResponses[T['action']]>;
+  /** A verified range as base64. Missing local-only ranges return null. */
+  fileReadRange(params: FileRangeRequest): Promise<string | null>;
   fileWrite(path: string, content: string): Promise<string>;
   fileDelete(path: string): Promise<string>;
   fileList(path: string): Promise<string[]>;

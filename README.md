@@ -209,8 +209,8 @@ Any Xite can use EpixFiles to convert pasted local URLs to portable links
 and show preview cards. Load `epix-files.js` after EpixFrame and include
 `extras/epix-files.css`. Copy `extras/lockr-worker.js` beside the HTML page
 so the browser can stream media on an isolated, secure Xite origin.
-Sign these files with your Xite. For TypeScript, copy both declaration
-files from `types/` alongside the matching JavaScript files.
+Sign these files with your Xite. For TypeScript, copy the matching
+files from `types/` alongside the JavaScript files.
 
 ```js
 const files = EpixFiles.create({frame: epixFrame, links: EpixFrame.links});
@@ -222,6 +222,10 @@ files.mount(article); // After rendering the saved text safely.
 files.closeIn(article);
 stopPaste();
 ```
+
+Use `files.acceptsLink(href)` when filtering links for the renderer. It
+also recognizes password shares that only open in Lockr. Use
+`files.accepts(href)` to check whether the inline reader knows the route.
 
 Use `files.reference(address, 'gallery/photo.png', sha512)` with the
 64 lowercase hex characters from the signed file declaration. Unsupported
@@ -270,16 +274,68 @@ Use `await files.openLocal(href, signal)` for the same local checks in a
 custom renderer. Missing grants or files reject the call. Lockr readers
 check chunk presence up front and verify each range as it is read.
 
-- Signed root files can be up to 16 MiB. Public user files can be up to
-  256 KiB. These previews buffer the file in memory.
-- Public Lockr links (`epix://address/?file=id`) support verified ranges
-  for files up to 256 MiB. Without the service worker, media playback
-  buffers up to 16 MiB. Open encrypted files in Lockr.
+- Named public Lockr files and public objects use pinned, verified ranges.
+  Their sizes and offsets must be positive, exact JavaScript integers
+  (offsets may start at zero). The older numbered-chunk format remains
+  readable. Protected files offer **Open in Lockr**. Password links
+  retain the wrapped key and open directly in the source Lockr without
+  an inline read. Share the password separately.
+- A signed optional Xite asset can also stream by range. Give it a
+  `files_optional` declaration with a signed `sha512`, byte count and
+  `b3` object ID for remote range reads. Use `files.reference` to share it.
+- Required root assets and small legacy assets buffer up to 16 MiB.
+  Public user slots keep their separate 256 KiB limit. An isolated service
+  worker is required for media playback above the 16 MiB fallback budget.
 - Images, audio and video use browser codecs. HTML and SVG have no inline preview.
   For PDFs, configure the [shared viewer](#shared-viewer) below.
 - To build your own player, call `await files.open(href, signal)` from a
   user action. The reader exposes `name`, `type`, `size` and an async
   `read(start, end)` with an exclusive end. Request up to 1 MiB per range.
+
+#### Video catalog links
+
+Any Xite can publish `epix://address/?Watch/movie-id` links using the
+DeFlix convention. The card resolves the ID from required, signed
+`data/catalog/<category>.json` files after a read grant. Each catalog
+contains a `video` array. IDs and category names allow up to 128 letters,
+digits, underscores or hyphens. The viewer verifies up to 64 catalog
+pages totaling 8 MiB and requires one matching ID.
+
+```json
+{
+  "video": [{
+    "video_id": "movie-id",
+    "title": "Sunset",
+    "sources": [{"src": "video/sunset.mp4", "type": "video/mp4"}]
+  }]
+}
+```
+
+The first source must name a supported relative video path in the root's
+signed `files_optional`. Browser playback uses the signed revision for
+that session. Reopening a Watch link follows catalog updates. Use a
+digest-pinned asset URL for a fixed revision. The embedding Xite never
+loads scripts from the video publisher.
+
+#### Saving files
+
+The ZIP action streams large files through a one-use attachment URL in
+the isolated worker. Keep the tab open until the browser receives the
+last byte. The worker requests one range at a time. Closing the card
+or cancelling the browser download stops the transfer.
+
+To reuse this on a custom file page, include `dist/epix-save.js` and
+the matching `extras/lockr-worker.js`. From a user action call
+`await EpixSave.saveFile({reader, name, controlPage, progress})`.
+The reader must supply a positive byte size, an abort signal and
+`read(start, end)` returning an exact Uint8Array. The async
+`controlPage()` callback must check the isolated origin, register the
+signed worker beside the page and wait for that worker to control
+the tab. Keep secrets in the page. Only the displayed filename,
+size and requested data are sent to the worker. The optional
+`progress(done, total)` callback receives byte counts. Small saves
+up to 16 MiB can use a Blob. Larger top-level direct user actions may
+use the browser's file picker when available.
 
 ### Xite prerequisites
 
@@ -367,11 +423,39 @@ signed `public_file` policy specifies the filename and authorized writer.
 |--------|-------------|
 | `fileGet(path, opts?)` | Read file contents. `opts`: `{ required, format, timeout }` |
 | `fileWrite(path, content)` | Write file (base64 string). |
+| `fileUpload(params)` | Begin, resume, check, finish or cancel an owner upload. |
+| `fileReadRange({inner_path, offset, length, sha512, local_only?, mirror?})` | Read up to 1 MiB of a signed optional file as base64. A local-only cache miss returns null. |
 | `fileDelete(path)` | Delete a file. |
 | `fileList(path)` | List files in directory. |
 | `fileRules(path)` | Get signing rules for a path. |
 | `fileNeed(path, opts?)` | Request file from network. |
 | `dirList(path, opts?)` | List a directory's entries (names). With `{ stats: true }`: `[{ name, is_dir, size }]`. |
+
+#### Resumable owner uploads
+
+Use a new random `upload_id` of 32 lowercase hex characters for each
+file. Persist the ID with the selected destination until the upload
+finishes. Every call includes that ID and the same `inner_path` in the
+owned Xite. Use a passive file matching its signed optional policy, for
+example `video/film.mp4` or `data/public/films/film.mp4`. Under `data/`
+only `data/public/` is eligible. Encrypted writers send only
+ciphertext and count stored bytes, including encryption overhead.
+
+| Action | Additional parameters | Result |
+|---|---|---|
+| `begin` | `size`, optional `metadata` string up to 512 KiB | Original size, acknowledged byte offset, saved metadata and any completion digest |
+| `read` | `offset`, `length` up to 2 MiB | Staged `content_base64` |
+| `append` | Current `offset`, `content_base64` up to 2 MiB decoded | Updated byte offset |
+| `finish` | `sha512` as the first 64 hex digits of the stored file's SHA-512 | Verified digest, size and offset |
+| `cancel` | None | `ok` after clearing the private checkpoint |
+
+After reconnecting call `begin` again. Validate that the selected input
+still matches the uploaded prefix before resuming. Rebuild the digest
+incrementally and check each append acknowledgement. Keep any private
+metadata sealed. Never put keys or passwords in the checkpoint. A
+successful finish installs the file. Sign and publish the containing
+manifest separately. Cancel the checkpoint when the upload is no longer
+needed. A lost acknowledgement can be recovered with the same ID.
 
 ### Database
 

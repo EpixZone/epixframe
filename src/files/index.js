@@ -1,4 +1,4 @@
-import { openFile, parseFile } from "./reader.js";
+import { openFile, parseFile, passwordShare } from "./reader.js";
 import { createViewer } from "./viewer.js";
 
 // Standalone integration for any EpixFrame client. Pass the frame directly
@@ -8,9 +8,11 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
   const getFrame = typeof frame === "function" ? frame : () => frame;
   const parse = href => parseFile(links, href);
   const accepts = href => !!parse(href);
+  const portable = href => accepts(href) || passwordShare(links, href);
   const files = {
     parse,
     accepts,
+    acceptsLink: portable,
     reference(address, path, sha512) {
       const url = "epix://" + address + "/" + path + "?sha512=" + sha512;
       const link = parse(url);
@@ -21,13 +23,13 @@ export function create({ frame, links = globalThis.EpixFrame?.links, inlineImage
       return !!inlineImage && !!links.parsePublicFile(href) && inlineImage.accepts(href);
     },
     portableText(text, start, end) {
-      return links.portableText(text, accepts, start, end);
+      return links.portableText(text, portable, start, end);
     },
     portablePaste(value, start, end, pasted) {
-      return links.portablePaste(value, start, end, pasted, accepts);
+      return links.portablePaste(value, start, end, pasted, portable);
     },
     installPaste(root, selector) {
-      return links.installPaste(root, accepts, selector);
+      return links.installPaste(root, portable, selector);
     },
     openLocal(href, signal = new AbortController().signal) {
       return openFile(links, getFrame(), href, signal, true);

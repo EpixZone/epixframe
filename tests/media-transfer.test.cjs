@@ -233,3 +233,27 @@ test('only one sample runs at a time and late replies after seeking or closing a
   assert.equal(replies.length, 2);
   assert.equal(track.snapshot(cursor).stats, null);
 });
+
+test('a first paused video seek waits for progress, honors the latest target and stops on close', async () => {
+  const source = readFileSync(require.resolve('../src/files/controls.js'));
+  const {seekController} = await import('data:text/javascript;base64,' + source.toString('base64'));
+  const create = () => Object.assign(new EventTarget(), {
+    tagName: 'VIDEO', played: {length: 0}, paused: true, duration: 3600, currentTime: 0, preload: 'metadata'
+  });
+  const controller = new AbortController();
+  const player = create();
+  const position = seekController(player, controller.signal);
+  position.move(2800);
+  position.move(position.time() + 10);
+  assert.equal(player.preload, 'auto');
+  assert.equal(player.currentTime, 0);
+  player.dispatchEvent(new Event('progress'));
+  assert.equal(player.currentTime, 2810);
+  position.move(3700);
+  assert.equal(player.currentTime, 3600);
+  const other = create();
+  seekController(other, controller.signal).move(2400);
+  controller.abort();
+  other.dispatchEvent(new Event('progress'));
+  assert.equal(other.currentTime, 0);
+});

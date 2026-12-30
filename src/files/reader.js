@@ -3,20 +3,22 @@ import { localObjects, MediaTransfer } from "./transfer.js";
 // The reader accepts signed public slots and digest-pinned Xite assets.
 // Lockr links resolve either a named public file or legacy numbered objects.
 const MiB = 1024 * 1024;
+// Only the old numbered-object layout uses a byte-sized part number.
+const legacyParts = 256;
 const catalogPath = "data/catalog.json";
 const fileId = /^[a-f0-9]{32}$/;
 const isHash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const passiveFile = /\.(png|jpe?g|webp|avif|gif|bmp|tiff?|ico|heic|heif|mp3|m4a|aac|ogg|oga|opus|wav|flac|webm|mp4|m4v|mov|ogv|mkv|avi|pdf|zip|7z|tar|gz|bz2|xz|rar|txt|md|csv|tsv|bin)$/i;
 const zipType = "application/zip";
 const extensions = new Map(Object.entries({
-  webm: "video/webm", mp4: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
+  webm: "video/webm", mp4: "video/mp4", m4v: "video/mp4", ogv: "video/ogg", mov: "video/quicktime",
   webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", avif: "image/avif",
   mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
   wav: "audio/wav", flac: "audio/flac", weba: "audio/webm", aac: "audio/aac", pdf: "application/pdf",
   zip: zipType
 }));
 const mediaTypes = new Set(extensions.values());
-const aliases = new Map([["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
+const aliases = new Map([["video/x-m4v", "video/mp4"], ["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"],
   ["audio/x-wav", "audio/wav"], ["audio/x-flac", "audio/flac"], ["audio/x-aac", "audio/aac"],
   ["application/x-zip-compressed", zipType]]);
 
@@ -32,6 +34,7 @@ function mediaType({ type, filename, name = filename }) {
 // A Lockr id alone does not disclose its type. Only the verified catalog
 // may upgrade the generic action to a media preview or an archive download.
 export function fileKind(file) {
+  if (file.watch) return "video";
   const type = mediaType(file);
   if (type === zipType) return "archive";
   if (type === "application/pdf") return "pdf";
@@ -42,7 +45,7 @@ function check(ok, message = "The signed file information is invalid.") {
   if (!ok) throw new Error(message);
 }
 
-function declaration(info, maximum) {
+function declaration(info, maximum = Number.MAX_SAFE_INTEGER) {
   check(Number.isSafeInteger(info?.size) && info.size > 0 && info.size <= maximum);
   check(isHash(info.sha512));
   return info;
@@ -96,25 +99,41 @@ async function indexedFile(id, declarations, request, signal, localOnly, pages) 
   return selected(folder, id, 4096);
 }
 
+export class EncryptedFile extends Error {
+  constructor() {
+    super("This file is encrypted. Open it in Lockr to unlock it.");
+  }
+}
+
+// A password share is a navigation target only. Preserve its wrapped key
+// without requesting a grant or sending it to the inline reader.
+export function passwordShare(links, href) {
+  if (typeof href !== "string" || href.length > 256) return false;
+  const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?file=[a-f0-9]{32}&share=v1\.[A-Za-z0-9_-]{117}[AQgw]$/.exec(href);
+  return !!match && links.validAddress(match[1]);
+}
+
 function selected(catalog, id, limit = 100_000) {
   check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= limit);
   const files = catalog.files.filter(file => file?.id === id);
   check(files.length === 1, "This file is no longer available.");
   const entry = files[0];
-  check(!Object.hasOwn(entry, "envelope") && !Object.hasOwn(entry, "sealed"),
-    "This file is encrypted. Open it in Lockr to unlock it.");
+  if (Object.hasOwn(entry, "envelope") || Object.hasOwn(entry, "sealed")) throw new EncryptedFile();
   check(typeof entry.name === "string" && entry.name.length > 0 && entry.name.length <= 255 &&
     !/[\\/\p{Cc}\p{Cf}]/u.test(entry.name));
-  check(Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 256 * MiB);
+  check(Number.isSafeInteger(entry.size) && entry.size > 0);
   const object = entry.object ?? id;
   check(typeof object === "string" && fileId.test(object));
   const type = mediaType(entry);
   check(type, "No inline preview for this format. Open the file in Lockr.");
   if (Object.hasOwn(entry, "layout")) {
-    check(entry.layout === 3 && !Object.hasOwn(entry, "path") && !Object.hasOwn(entry, "object"));
-    check(isHash(entry.sha512) && passiveFile.test(entry.name));
-    return {name: entry.name, size: entry.size, type, layout: 3, folder: entry.folder, sha512: entry.sha512};
+    check(!Object.hasOwn(entry, "path") && isHash(entry.sha512));
+    const details = {name: entry.name, size: entry.size, type, layout: entry.layout, sha512: entry.sha512};
+    if (entry.layout === 4) return {...details, object};
+    check(entry.layout === 3 && !Object.hasOwn(entry, "object") && passiveFile.test(entry.name));
+    return {...details, folder: entry.folder};
   }
+  check(Math.ceil(entry.size / MiB) <= legacyParts);
   return { name: entry.name, size: entry.size, object, type };
 }
 
@@ -130,6 +149,9 @@ function segment(name) {
 // Build the path only from signed folder IDs and single names. The root
 // must delegate this exact directory to its own child manifest.
 function publicPath(root, folders, entry) {
+  if (entry.layout === 4) {
+    return directChild(root, "data/public/objects/" + entry.object.slice(0, 2) + "/", entry.object + ".bin");
+  }
   check(Array.isArray(folders) && folders.length <= 100_000);
   const index = new Map();
   for (const folder of folders) {
@@ -144,19 +166,22 @@ function publicPath(root, folders, entry) {
     parts.unshift(segment(folder.name));
     id = folder.parent;
   }
-  const directory = ["data/public", ...parts].join("/") + "/";
+  return directChild(root, ["data/public", ...parts].join("/") + "/", segment(entry.name));
+}
+
+function directChild(root, directory, filename) {
   const manifest = directory + "content.json";
   const rule = root.includes?.[manifest];
   check(rule?.optional_page === true && rule.includes_allowed === false && rule.files_allowed === "^$");
   check(isHash(rule.page_sha512));
-  const path = directory + segment(entry.name);
+  const path = directory + filename;
   check(new TextEncoder().encode(path).length <= 2048 && !root.files?.[path] && !root.files_optional?.[path]);
-  return {path, manifest, pageHash: rule.page_sha512, address: root.address};
+  return {path, filename, manifest, pageHash: rule.page_sha512, address: root.address};
 }
 
 // The catalog and a locally cached page can belong to different revisions.
 // Check the direct parent pin even when the node already has the file.
-async function verifyPage({manifest, pageHash, address}, details, request, localOnly) {
+async function verifyPage({filename, manifest, pageHash, address}, details, request, localOnly) {
   const limit = 8 * MiB;
   if (!localOnly) check(await request("fileNeed", {inner_path: manifest}) === "ok", "Folder page unavailable.");
   const raw = await request("fileGet", {inner_path: manifest, required: false, max_bytes: limit});
@@ -165,7 +190,7 @@ async function verifyPage({manifest, pageHash, address}, details, request, local
   check(bytes.length <= limit && await digest(bytes) === pageHash, "Folder changed. Reopen the preview.");
   const page = JSON.parse(raw);
   check(page?.address === address && page.inner_path === manifest);
-  const entry = declaration(page.files_optional?.[details.name], 256 * MiB);
+  const entry = declaration(page.files_optional?.[filename]);
   check(entry.size === details.size && entry.sha512 === details.sha512);
 }
 
@@ -198,8 +223,8 @@ function monitor(onMedia, type, options) {
 // the first frame of a movie never requests the entire file.
 async function publicReader(details, target, request, signal, localOnly, onMedia) {
   const {path} = target;
-  await verifyPage(target, details, request, localOnly);
-  const info = declaration(await request("optionalFileInfo", {inner_path: path}), 256 * MiB);
+  if (target.manifest) await verifyPage(target, details, request, localOnly);
+  const info = declaration(await request("optionalFileInfo", {inner_path: path}));
   check(info.inner_path === path && info.size === details.size);
   check(info.sha512 === details.sha512, "This file changed. Reopen the preview.");
   if (localOnly) check(info.is_downloaded === true, "File is not fully downloaded.");
@@ -215,7 +240,7 @@ async function publicReader(details, target, request, signal, localOnly, onMedia
     transfer?.begin(0);
     const result = await request("fileReadRange", {
       inner_path: path, offset: start, length, sha512, local_only: localOnly,
-      ...(!localOnly && {mirror: true})
+      ...(!localOnly && target.manifest && {mirror: true})
     });
     check(typeof result === "string" && result.length === 4 * Math.ceil(length / 3), "Range unavailable.");
     const bytes = Uint8Array.from(atob(result), c => c.codePointAt(0));
@@ -296,20 +321,26 @@ async function reader(details, declarations, request, signal, localOnly, onMedia
 }
 // Only ordinary, relative paths in the signed root are eligible. User
 // directories must go through publicFileGet and its separate slot policy.
+function assetName(path) {
+  if (path.startsWith("data/users/") || path.startsWith("merged-") || path.startsWith("cors-")) return null;
+  const parts = path.split("/");
+  if (parts.some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(part))) return null;
+  return parts.at(-1);
+}
+
 function parseAsset(links, href) {
   const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/([^?]+)\?sha512=([0-9a-f]{64})$/.exec(href);
   if (!match || !links.validAddress(match[1])) return null;
   const [, address, path, sha512] = match;
-  if (path.startsWith("data/users/")) return null;
-  const parts = path.split("/");
-  if (parts.some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(part))) return null;
-  const filename = parts.at(-1);
+  const filename = assetName(path);
   if (!mediaType({name: filename})) return null;
   return { address, path, filename, sha512 };
 }
 
 export function parseFile(links, href) {
   if (typeof href !== "string" || href.length > 384) return null;
+  const watch = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?Watch\/([a-zA-Z0-9_-]{1,128})$/.exec(href);
+  if (watch && links.validAddress(watch[1])) return {address: watch[1], watch: watch[2]};
   const slot = links.parsePublicFile(href);
   if (slot) return mediaType({name: slot.filename}) ? slot : null;
   const match = /^epix:\/\/(epix1[a-z0-9]{38,58})\/\?file=([0-9a-f]{32})$/.exec(href);
@@ -384,17 +415,63 @@ export async function openFile(links, frame, href, signal, localOnly, onMedia, o
   return file && { ...file, localOnly };
 }
 
+// Resolve the Watch convention from signed JSON only. A Watch link follows
+// the publisher's catalog at open time. Pin the chosen revision for the
+// rest of this reader, exactly like an explicitly digest-pinned URL.
+async function watchAsset(root, id, request, localOnly) {
+  const pages = Object.keys(root.files ?? {}).filter(path =>
+    /^data\/catalog\/[a-zA-Z0-9_-]{1,128}\.json$/.test(path));
+  check(pages.length > 0 && pages.length <= 64, "Video catalog unavailable.");
+  let budget = 8 * MiB;
+  for (const path of pages) budget -= declaration(root.files[path], budget).size;
+  let selected;
+  for (const path of pages) {
+    const page = await verified(request, path, root.files[path], false, localOnly);
+    check(Array.isArray(page?.video));
+    for (const row of page.video) {
+      if (row?.video_id !== id) continue;
+      check(!selected, "Ambiguous video link.");
+      selected = row;
+    }
+  }
+  return primaryVideo(root, selected);
+}
+
+function primaryVideo(root, selected) {
+  const source = Array.isArray(selected?.sources) ? selected.sources[0] : null;
+  const path = source?.src;
+  check(typeof path === "string" && path.length <= 255, "Video source unavailable.");
+  const info = declaration(root.files_optional?.[path]);
+  check(!root.files?.[path] && (selected.size === undefined || info.size === selected.size));
+  const filename = assetName(path);
+  const type = filename && mediaType({name: filename});
+  check(type?.startsWith("video/") && (!source.type || type === mediaType(source)), "Invalid video source.");
+  const title = selected.title;
+  const name = typeof title === "string" && title.trim() && title.length <= 255 &&
+    !/[\p{Cc}\p{Cf}]/u.test(title) ? title : filename;
+  return {name, type, size: info.size, sha512: info.sha512, path};
+}
+
 async function openManifest(link, request, signal, localOnly, onMedia, onDetails) {
   const raw = await request("fileGet", { inner_path: "content.json", required: !localOnly, max_bytes: 32 * MiB });
   check(typeof raw === "string" && raw.length <= 32 * MiB, "Cannot reach the source Xite. Try again.");
   const root = JSON.parse(raw);
   check(root?.address === link.address);
+  if (link.watch) {
+    const details = await watchAsset(root, link.watch, request, localOnly);
+    if (onDetails?.(details) === false) return null;
+    return publicReader(details, {path: details.path}, request, signal, localOnly, onMedia);
+  }
   if (link.path) {
-    const info = declaration(root.files?.[link.path] ?? root.files_optional?.[link.path], 16 * MiB);
+    const fixed = root.files?.[link.path];
+    const info = declaration(fixed ?? root.files_optional?.[link.path], fixed ? 16 * MiB : Number.MAX_SAFE_INTEGER);
     check(info.sha512 === link.sha512, "The shared revision is unavailable.");
-    const transfer = monitor(onMedia, mediaType({name: link.filename}), {
-      size: info.size, path: link.path, request, signal
-    });
+    const type = mediaType({name: link.filename});
+    if (!fixed && (info.size > 16 * MiB || isHash(info.b3))) {
+      const details = {name: link.filename, size: info.size, sha512: info.sha512, type};
+      return publicReader(details, link, request, signal, localOnly, onMedia);
+    }
+    const transfer = monitor(onMedia, type, {size: info.size, path: link.path, request, signal});
     transfer?.begin(0);
     const bytes = await verified(request, link.path, info, true, localOnly);
     signal.throwIfAborted();
@@ -408,7 +485,7 @@ async function openManifest(link, request, signal, localOnly, onMedia, onDetails
   const details = catalog.indexed === true
     ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
     : selected(catalog, link.id);
-  const target = details.layout === 3 ? publicPath(root, catalog.folders ?? [], details) : null;
+  const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
   // A card can switch to Download without even looking up local chunks.
   if (onDetails?.(details) === false) return null;
   if (target) return publicReader(details, target, request, signal, localOnly, onMedia);

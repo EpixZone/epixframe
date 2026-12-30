@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add resumable `fileUpload` and verified `fileReadRange` helpers. Wrap
+  page request IDs without overwriting pending callbacks.
+- Stream signed optional files and public Lockr objects beyond 256 MiB.
+  Resolve portable Watch links from signed video catalogs.
+- Add the standalone EpixSave helper and a one-use worker route for
+  large browser downloads.
+
 - Open the shared file in its owner's Lockr from the card menu. Use a link's
   filename title for the initial icon until the signed catalog is available.
 
