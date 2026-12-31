@@ -100,3 +100,25 @@ test('response errors preserve promise rejection and callback behavior', async (
   h.respond('siteInfo', failure);
   assert.equal(reply, failure);
 });
+
+test('long transfers recycle page IDs and skip pending replies on both send paths', async () => {
+  const h = load();
+  const frame = h.frame();
+  frame._nextId = 1;
+  const first = frame.siteInfo();
+  const reserved = h.lastSent('siteInfo').id;
+  assert.equal(reserved, 1);
+  frame._nextId = 999999;
+  const last = frame.fileList('data/public');
+  assert.equal(h.lastSent('fileList').id, 999999);
+  h.deliver({cmd:'ping', id:42});
+  // ID 1 belongs to siteInfo and 2 belongs to the initial wrapperGetState.
+  assert.equal(h.lastSent('response').id, 3);
+  frame._nextId = 999999;
+  const next = frame.fileRules('data/public');
+  assert.equal(h.lastSent('fileRules').id, 3);
+  h.respond('fileList', ['ok']);
+  h.respond('fileRules', 'rules');
+  h.respond('siteInfo', 'original');
+  assert.deepEqual(await Promise.all([first,last,next]), ['original',['ok'],'rules']);
+});

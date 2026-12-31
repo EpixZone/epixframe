@@ -1,3 +1,5 @@
+import { validPublicSlot, xiteLinks } from './xite-links.js';
+import { prerequisite, ensureXite, requireStartup, sharedAsset, loadSharedScript } from './prerequisites.js';
 import { watchDbQuery } from './watch-db-query.js';
 
 /**
@@ -27,6 +29,14 @@ function withKey(u, key) {
   return bare + sep + 'ajax_key=' + encodeURIComponent(key) + hash;
 }
 
+function validPublicContent(content) {
+  const limit = 256 * 1024;
+  if (typeof content !== 'string' || !content || content.length % 4 !== 0 ||
+      content.length > Math.ceil(limit / 3) * 4) return false;
+  const padding = content.endsWith('==') ? 2 : Number(content.endsWith('='));
+  return content.length / 4 * 3 - padding <= limit && /^[A-Za-z0-9+/]+={0,2}$/.test(content);
+}
+
 function writesDatabase({cmd, params}) {
   if (cmd === 'fileWrite' || cmd === 'fileDelete') {
     let path = params;
@@ -38,6 +48,8 @@ function writesDatabase({cmd, params}) {
 }
 
 class EpixFrame {
+  static links = xiteLinks;
+
   _target = null;
   _nextId = 1;
   _waitingCb = {};
@@ -48,6 +60,7 @@ class EpixFrame {
   _dbWatches = new Set();
   _watchRequests = new WeakMap();
   _socketClosed = false;
+  _xitePicker = false;
 
   constructor(url) {
     this.url = url || null;
@@ -194,9 +207,35 @@ class EpixFrame {
     return this._wrapperNonce !== null;
   }
 
+  // Send the port directly to the authenticated wrapper. Files and
+  // replies belong to these two documents, never to a websocket command.
+  openPicker(address) {
+    if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid picker address.');
+    if (!this._xitePicker || !this._wrapperNonce || this._wrapperOrigins?.length !== 1 ||
+        typeof MessageChannel !== 'function') {
+      throw new Error('Open this Xite on an updated local EpixNet node to attach files.');
+    }
+    const {port1, port2} = new MessageChannel();
+    try {
+      this._target.postMessage({
+        cmd: 'wrapperOpenPicker', wrapper_nonce: this._wrapperNonce, address
+      }, this._wrapperOrigins[0], [port2]);
+      return port1;
+    } catch (error) {
+      port1.close();
+      port2.close();
+      throw error;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Wrapper convenience methods
   // ---------------------------------------------------------------------------
+
+  // An isolated content iframe uses a different host from its gateway.
+  localUrl(reference) {
+    return xiteLinks.toLocal(reference, this._wrapperOrigins?.[0]);
+  }
 
   serverInfo() { return this.cmd('serverInfo'); }
   siteInfo() { return this.cmd('siteInfo'); }
@@ -269,6 +308,46 @@ class EpixFrame {
   // File operations
   // ---------------------------------------------------------------------------
 
+  // Requesting read permission is always an explicit action. Neither public
+  // file helper prompts for access on the caller's behalf.
+  xitePrerequisite(address, download = false) { return prerequisite(this, address, download); }
+  ensurePrerequisite(address, signal) { return ensureXite(this, address, signal); }
+  ensurePrerequisites(signal) { return requireStartup(this, signal); }
+  sharedAssetGet(url) { return sharedAsset(this, url); }
+  loadSharedScript(url, signal) { return loadSharedScript(this, url, signal); }
+
+  async corsPermission(address) {
+    if (!xiteLinks.validAddress(address)) throw new TypeError('Invalid Xite address');
+    return this.cmd('corsPermission', [address]);
+  }
+
+  // A distinct command keeps older nodes from silently fetching a slot.
+  async publicFileGetLocal(url) {
+    if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+    return this.cmd('publicFileGetLocal', {url});
+  }
+
+  async publicFileGet(url, options = {}) {
+    if (!xiteLinks.parsePublicFile(url)) throw new TypeError('Invalid public file reference');
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Invalid read options');
+    const params = { url };
+    if (options.prepare_only !== undefined) {
+      if (typeof options.prepare_only !== 'boolean') throw new TypeError('Invalid prepare_only');
+      params.prepare_only = options.prepare_only;
+    }
+    return this.cmd('publicFileGet', params);
+  }
+
+  async publicFilePublish({address, directory, filename, content_base64}) {
+    if (!xiteLinks.validAddress(address) || !validPublicSlot(directory, filename)) {
+      throw new TypeError('Invalid public file slot');
+    }
+    if (!validPublicContent(content_base64)) {
+      throw new TypeError('Expected base64 data for a public file of 1 to 262144 bytes');
+    }
+    return this.cmd('publicFilePublish', {address, directory, filename, content_base64});
+  }
+
   fileGet(path, opts) {
     var params = { inner_path: path };
     if (opts) {
@@ -279,6 +358,8 @@ class EpixFrame {
     return this.cmd('fileGet', params);
   }
 
+  fileUpload(params) { return this.cmd('fileUpload', params); }
+  fileReadRange(params) { return this.cmd('fileReadRange', params); }
   fileWrite(path, content) { return this.cmd('fileWrite', [path, content]); }
   fileDelete(path) { return this.cmd('fileDelete', path); }
   fileList(path) { return this.cmd('fileList', path); }
@@ -329,8 +410,9 @@ class EpixFrame {
     const request = {};
     this._watchRequests.set(args, request);
     void this.cmd('dbQuery', args, cb);
+    const entry = this._waitingCb[request.id];
     return () => {
-      if (request.id != null) delete this._waitingCb[request.id];
+      if (entry && this._waitingCb[request.id] === entry) delete this._waitingCb[request.id];
     };
   }
 
@@ -742,8 +824,10 @@ class EpixFrame {
     } else if (cmd === 'ping') {
       this.response(data.id, 'pong');
     } else if (cmd === 'wrapperOpenedWebsocket') {
+      this._xitePicker = data.xitePicker === true;
       this._onWrapperOpen();
     } else if (cmd === 'wrapperClosedWebsocket') {
+      this._xitePicker = false;
       this._socketClosed = true;
       for (const watch of this._dbWatches) watch.reset();
       this.onCloseWebsocket();
@@ -757,11 +841,22 @@ class EpixFrame {
     }
   }
 
+  // The wrapper reserves IDs from 1,000,000 upward. Long transfers may
+  // wrap repeatedly while earlier requests are still awaiting a response.
+  _takeId() {
+    const last = 999999;
+    for (let tried = 0; tried < last; tried++) {
+      const id = this._nextId;
+      this._nextId = id === last ? 1 : id + 1;
+      if (!Object.hasOwn(this._waitingCb, id)) return id;
+    }
+    throw new Error('Too many outstanding EpixNet requests.');
+  }
+
   _send(message, cb, resolve, reject) {
     message.wrapper_nonce = this._wrapperNonce;
-    message.id = this._nextId;
-    this.next_message_id = this._nextId; // CoffeeScript compat
-    this._nextId++;
+    message.id = this._takeId();
+    this.next_message_id = message.id; // CoffeeScript compat
 
     this._postToWrapper(message);
 
@@ -777,7 +872,7 @@ class EpixFrame {
 
   _sendRaw(message) {
     message.wrapper_nonce = this._wrapperNonce;
-    message.id = this._nextId++;
+    message.id = this._takeId();
     this._postToWrapper(message);
   }
 

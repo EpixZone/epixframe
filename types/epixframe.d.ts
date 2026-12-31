@@ -6,6 +6,8 @@
  */
 
 export interface ServerInfo {
+  /** True on disk-backed nodes that accept resumable optional uploads. */
+  file_upload?: boolean;
   ip_external: string;
   platform: string;
   fileserver_ip: string;
@@ -58,6 +60,8 @@ export interface ContentInfo {
   address: string;
   title: string;
   description: string;
+  prerequisites?: XitePrerequisite[];
+  shared_assets?: string[];
   files: number;
   includes: number;
   modified: number;
@@ -86,6 +90,76 @@ export interface FileRules {
   user_address?: string;
   cert_signers?: Record<string, string[]>;
   [key: string]: any;
+}
+
+export interface XitePrerequisite {
+  address: string;
+  title: string;
+  required: boolean;
+}
+
+export interface PrerequisiteStatus extends XitePrerequisite {
+  status: 'missing' | 'declined' | 'downloading' | 'ready';
+  clone_status?: {
+    state: string;
+    reason: string | null;
+    attempt: number | null;
+    next_retry_at: number | null;
+    peers: number | null;
+    started_task_num: number | null;
+    tasks: number | null;
+    bad_files: number | null;
+    peers_serving: number | null;
+  } | null;
+}
+
+export interface PublicFileSlot {
+  address: string;
+  directory: string;
+  filename: string;
+}
+
+export interface PublicFileReference extends PublicFileSlot {
+  sha512: string;
+}
+
+export interface PublicFilePublishOptions extends PublicFileSlot {
+  content_base64: string;
+}
+
+export interface PublishedFile {
+  url: string;
+  published: boolean;
+  peers: number;
+}
+
+/** A stable upload_id is 32 lowercase hexadecimal characters. */
+export type FileUploadRequest = {
+  inner_path: string;
+  upload_id: string;
+} & (
+  | {action: 'begin'; size: number; metadata?: string}
+  | {action: 'append'; offset: number; content_base64: string}
+  | {action: 'read'; offset: number; length: number}
+  | {action: 'finish'; sha512: string}
+  | {action: 'cancel'}
+);
+
+export interface FileUploadResponses {
+  begin: {size: number; offset: number; metadata: string; sha512?: string};
+  append: {size: number; offset: number; sha512: null};
+  read: {content_base64: string};
+  finish: {size: number; offset: number; sha512: string};
+  cancel: 'ok';
+}
+
+export interface FileRangeRequest {
+  inner_path: string;
+  offset: number;
+  length: number;
+  sha512: string;
+  local_only?: boolean;
+  mirror?: boolean;
 }
 
 export interface FileGetOptions {
@@ -201,6 +275,19 @@ export type EpixFrameEventMap = {
   [event: string]: (...args: any[]) => void;
 };
 
+/** Return true only for references this Xite knows how to share. */
+export type AcceptLink = (reference: string) => boolean;
+
+export interface XiteLinks {
+  validAddress(address: string): boolean;
+  parsePublicFile(href: string): PublicFileReference | null;
+  toEpix(href: string): string | null;
+  toLocal(reference: string, wrapperOrigin: string): string | null;
+  portableText(text: string, accepts: AcceptLink, start?: number, end?: number): string;
+  portablePaste(value: string, start: number, end: number, pasted: string, accepts: AcceptLink): string;
+  installPaste(root: Document | HTMLElement, accepts: AcceptLink, selector?: string): () => void;
+}
+
 /**
  * EpixFrame  - the core communication class for EpixNet sites.
  *
@@ -208,11 +295,19 @@ export type EpixFrameEventMap = {
  * (CoffeeScript `class MyApp extends EpixFrame`).
  */
 export declare class EpixFrame {
+  /** Opt-in helpers. Access does not create a frame or request content. */
+  static readonly links: Readonly<XiteLinks>;
+
   /** URL of the current page (if provided). */
   url: string | null;
 
   /** Whether the frame is connected to the wrapper. */
   readonly isEmbedded: boolean;
+
+  /** Resolve a portable reference through this frame's wrapper. */
+  localUrl(reference: string): string | null;
+  /** Open a picker Xite from a user gesture and talk over a scoped local port. */
+  openPicker(address: string): MessagePort;
 
   // CoffeeScript backward-compat properties
   waiting_cb: Record<number, any>;
@@ -334,7 +429,32 @@ export declare class EpixFrame {
   // File operations
   // ---------------------------------------------------------------------------
 
+  /** Check a declared prerequisite. Set download to request installation. */
+  xitePrerequisite(address: string, download?: boolean): Promise<PrerequisiteStatus>;
+  /** Ask once if missing, then poll for a ready status. */
+  ensurePrerequisite(address: string, signal?: AbortSignal): Promise<PrerequisiteStatus>;
+  /** Wait for required direct dependencies in declaration order. */
+  ensurePrerequisites(signal?: AbortSignal): Promise<void>;
+  /** Read a pinned JS or CSS export from an installed Xite. */
+  sharedAssetGet(url: string): Promise<Uint8Array>;
+  /** Execute a reviewed, pinned script with the caller’s permissions. */
+  loadSharedScript(url: string, signal?: AbortSignal): Promise<void>;
+  /** Request permission to read another Xite. */
+  corsPermission(address: string): Promise<'ok'>;
+  /** Read a signed slot only if it is already on the node. */
+  publicFileGetLocal(url: string): Promise<string>;
+  /** Check a signed, digest-pinned slot and return base64 unless preparing only. */
+  publicFileGet(url: string, options?: {prepare_only?: false}): Promise<string>;
+  publicFileGet(url: string, options: {prepare_only: true}): Promise<true>;
+  publicFileGet(url: string, options: {prepare_only?: boolean}): Promise<string | true>;
+  /** Ask the node to sign and publish a slot on behalf of the selected xID. */
+  publicFilePublish(options: PublicFilePublishOptions): Promise<PublishedFile>;
+
   fileGet(path: string, opts?: FileGetOptions): Promise<string | null>;
+  /** Bounded upload sessions survive reconnects. Sign the file after finish. */
+  fileUpload<T extends FileUploadRequest>(params: T): Promise<FileUploadResponses[T['action']]>;
+  /** A verified range as base64. Missing local-only ranges return null. */
+  fileReadRange(params: FileRangeRequest): Promise<string | null>;
   fileWrite(path: string, content: string): Promise<string>;
   fileDelete(path: string): Promise<string>;
   fileList(path: string): Promise<string[]>;

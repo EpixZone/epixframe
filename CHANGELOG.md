@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- Offer on-demand WebVTT subtitles and publisher-supplied video qualities
+  for signed Watch and Lockr links. Add the standalone EpixPlayback helper.
+- Explain playback failures and show peer coverage for the requested range
+  in transfer details.
+
+- Read public image thumbnails and video posters on request via
+  `files.thumbnail` or **Show thumbnail**. Verify the optional image
+  separately and reuse it as a video poster when playing the same file.
+
+- Add `openPicker` for a local, user-initiated connection to a picker Xite.
+  Use `installAttachments` to choose files in Lockr or upload pasted and
+  dropped files to an approved folder. Track pending drafts and cancellation.
+
+- Add resumable `fileUpload` and verified `fileReadRange` helpers. Wrap
+  page request IDs without overwriting pending callbacks.
+- Stream signed optional files and public Lockr objects beyond 256 MiB.
+  Resolve portable Watch links from signed video catalogs.
+- Add the standalone EpixSave helper and a one-use worker route for
+  large browser downloads.
+
+- Open the shared file in its owner's Lockr from the card menu. Use a link's
+  filename title for the initial icon until the signed catalog is available.
+
+- Use file type icons and a centered Show button. Offer verified ZIPs as
+  explicit browser downloads.
+
+- Keep preview captions visible. Put source details in a menu and let users
+  remove the local download when they explicitly close a preview.
+
+- Add DeFlix playback controls and transfer details for audio and video.
+- Reopen visible, locally available media using an existing grant. Add
+  `openLocal` and `publicFileGetLocal` for reads that never start a download.
+- Add opt-in startup checks and on-demand downloads for signed Xite
+  prerequisites, with wrapper confirmation and progress updates.
+- Read pinned scripts and styles from the signed exports of installed Xites.
+- Add public file reads and publishing, explicit cross-Xite read permission
+  and the optional EpixFiles viewer for signed media and Lockr links.
+  PDF previews reuse an installed viewer.
+
+- Add `EpixFrame.links` for address checks, portable links, local resolution
+  and opt-in paste conversion in text and rich editors.
+
 - Add `watchDbQuery` for subscriptions to local query results. It coalesces
   changes, resumes on reconnect and tab return, and supports filtering,
   retries, async row callbacks and explicit cleanup. Existing `dbQuery`
