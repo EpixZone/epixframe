@@ -6,7 +6,7 @@ const timestamp = /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/;
 
 function milliseconds(time) {
   const parts = timestamp.exec(time);
-  if (!parts) return NaN;
+  if (!parts) return Number.NaN;
   return (((Number(parts[1] || 0) * 60 + Number(parts[2])) * 60 + Number(parts[3])) * 1000 + Number(parts[4]));
 }
 

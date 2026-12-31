@@ -221,7 +221,7 @@ const timestamp = /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/;
 
 function milliseconds(time) {
   const parts = timestamp.exec(time);
-  if (!parts) return NaN;
+  if (!parts) return Number.NaN;
   return (((Number(parts[1] || 0) * 60 + Number(parts[2])) * 60 + Number(parts[3])) * 1000 + Number(parts[4]));
 }
 
@@ -657,7 +657,7 @@ function selectedType(entry, related) {
   return type;
 }
 
-function selected(catalog, id, limit = 100_000, related) {
+function selected(catalog, id, limit, related) {
   check(catalog?.version === 1 && Array.isArray(catalog.files) && catalog.files.length <= limit);
   const files = catalog.files.filter(file => file?.id === id);
   check(files.length === 1, "This file is no longer available.");
@@ -1050,7 +1050,7 @@ async function lockrFile(root, link, request, signal, localOnly) {
   check(catalog?.version === 1);
   const details = catalog.indexed === true
     ? await indexedFile(link.id, root.files_optional, request, signal, localOnly, catalog.pages)
-    : selected(catalog, link.id);
+    : selected(catalog, link.id, 100_000);
   const target = details.layout ? publicPath(root, catalog.folders ?? [], details) : null;
   return {details, target, folders: catalog.folders ?? []};
 }
